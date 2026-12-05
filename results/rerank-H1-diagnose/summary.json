@@ -1,0 +1,491 @@
+{
+  "experiment": "H1-diagnose",
+  "device": "NVIDIA GeForce GTX 1650",
+  "card_source": "https://huggingface.co/BAAI/bge-reranker-base section 'Using Huggingface transformers' and the ONNX sample on the same page. The transformers sample instantiates bge-reranker-large; the ONNX sample loads bge-reranker-base. Both use these two strings. This script scores bge-reranker-base at revision 2cfc18c9415c912f9d8155881c133215df768a70.",
+  "rescue_rule": "A question is rescued when fp16 (query, passage) gold rank is not 1 and fp32 (query, passage) gold rank is 1. The full N=0 fp32 run happens only when at least 2 of the 3 questions are rescued.",
+  "sanity_bge_reranker_base": {
+    "fp16": {
+      "num_labels": 1,
+      "query_passage": {
+        "order": "query_passage",
+        "unrelated_hi": -8.15625,
+        "related_panda": 6.18359375,
+        "related_scores_higher": true,
+        "nonfinite": {
+          "nan": 0,
+          "inf": 0,
+          "finite": 2,
+          "n": 2
+        }
+      },
+      "passage_query": {
+        "order": "passage_query",
+        "unrelated_hi": -5.171875,
+        "related_panda": 2.818359375,
+        "related_scores_higher": true,
+        "nonfinite": {
+          "nan": 0,
+          "inf": 0,
+          "finite": 2,
+          "n": 2
+        }
+      }
+    },
+    "fp32": {
+      "num_labels": 1,
+      "query_passage": {
+        "order": "query_passage",
+        "unrelated_hi": -8.154391288757324,
+        "related_panda": 6.182114124298096,
+        "related_scores_higher": true,
+        "nonfinite": {
+          "nan": 0,
+          "inf": 0,
+          "finite": 2,
+          "n": 2
+        }
+      },
+      "passage_query": {
+        "order": "passage_query",
+        "unrelated_hi": -5.174499034881592,
+        "related_panda": 2.8216185569763184,
+        "related_scores_higher": true,
+        "nonfinite": {
+          "nan": 0,
+          "inf": 0,
+          "finite": 2,
+          "n": 2
+        }
+      }
+    }
+  },
+  "worst3_n0": {
+    "rescued_query_passage": 0,
+    "rescued_of": 3,
+    "full_n0_fp32_triggered": false,
+    "questions": [
+      {
+        "pubid": 28127977,
+        "question_index": 150,
+        "question": "Are serum leptin levels a prognostic factor in advanced lung cancer?",
+        "bge_small_rank": 1,
+        "h1_fp16_query_passage_rank": 24,
+        "query_passage": {
+          "fp16_gold_rank": 24,
+          "fp32_gold_rank": 24,
+          "fp16_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp32_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp16_minus_fp32": {
+            "max_abs": 0.019548803567886353,
+            "pairs_compared": 50,
+            "pairs_skipped_nonfinite": 0
+          },
+          "rescued": false
+        },
+        "passage_query": {
+          "fp16_gold_rank": 2,
+          "fp32_gold_rank": 2,
+          "fp16_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp32_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp16_minus_fp32": {
+            "max_abs": 0.02718031406402588,
+            "pairs_compared": 50,
+            "pairs_skipped_nonfinite": 0
+          },
+          "rescued": false
+        }
+      },
+      {
+        "pubid": 27448572,
+        "question_index": 125,
+        "question": "Is duration of psychological treatment for depression related to return into treatment?",
+        "bge_small_rank": 1,
+        "h1_fp16_query_passage_rank": 11,
+        "query_passage": {
+          "fp16_gold_rank": 11,
+          "fp32_gold_rank": 11,
+          "fp16_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp32_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp16_minus_fp32": {
+            "max_abs": 0.02088785171508789,
+            "pairs_compared": 50,
+            "pairs_skipped_nonfinite": 0
+          },
+          "rescued": false
+        },
+        "passage_query": {
+          "fp16_gold_rank": 1,
+          "fp32_gold_rank": 1,
+          "fp16_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp32_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp16_minus_fp32": {
+            "max_abs": 0.021967291831970215,
+            "pairs_compared": 50,
+            "pairs_skipped_nonfinite": 0
+          },
+          "rescued": false
+        }
+      },
+      {
+        "pubid": 22186742,
+        "question_index": 66,
+        "question": "Does a colonoscopy after acute diverticulitis affect its management?",
+        "bge_small_rank": 1,
+        "h1_fp16_query_passage_rank": 18,
+        "query_passage": {
+          "fp16_gold_rank": 18,
+          "fp32_gold_rank": 18,
+          "fp16_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp32_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp16_minus_fp32": {
+            "max_abs": 0.026012420654296875,
+            "pairs_compared": 50,
+            "pairs_skipped_nonfinite": 0
+          },
+          "rescued": false
+        },
+        "passage_query": {
+          "fp16_gold_rank": 3,
+          "fp32_gold_rank": 3,
+          "fp16_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp32_nonfinite": {
+            "nan": 0,
+            "inf": 0,
+            "finite": 50,
+            "n": 50
+          },
+          "fp16_minus_fp32": {
+            "max_abs": 0.03387451171875,
+            "pairs_compared": 50,
+            "pairs_skipped_nonfinite": 0
+          },
+          "rescued": false
+        }
+      }
+    ]
+  },
+  "token_lengths": {
+    "bge_reranker_base": {
+      "N0": {
+        "n_pairs": 10000,
+        "p50": 138.0,
+        "p95": 279.0,
+        "max": 454,
+        "truncated_at_512": 0,
+        "truncated_fraction": 0.0,
+        "percentile_method": "numpy.percentile linear",
+        "length_includes_special_tokens": true,
+        "truncated_means_untruncated_length_gt_512": true
+      },
+      "N50000": {
+        "n_pairs": 10000,
+        "p50": 130.0,
+        "p95": 280.0,
+        "max": 594,
+        "truncated_at_512": 9,
+        "truncated_fraction": 0.0009,
+        "percentile_method": "numpy.percentile linear",
+        "length_includes_special_tokens": true,
+        "truncated_means_untruncated_length_gt_512": true
+      }
+    },
+    "medcpt": {
+      "N0": {
+        "n_pairs": 10000,
+        "p50": 109.0,
+        "p95": 240.0,
+        "max": 443,
+        "truncated_at_512": 0,
+        "truncated_fraction": 0.0,
+        "percentile_method": "numpy.percentile linear",
+        "length_includes_special_tokens": true,
+        "truncated_means_untruncated_length_gt_512": true
+      },
+      "N50000": {
+        "n_pairs": 10000,
+        "p50": 99.0,
+        "p95": 240.0,
+        "max": 579,
+        "truncated_at_512": 3,
+        "truncated_fraction": 0.0003,
+        "percentile_method": "numpy.percentile linear",
+        "length_includes_special_tokens": true,
+        "truncated_means_untruncated_length_gt_512": true
+      }
+    }
+  },
+  "timing": {
+    "bge_reranker_base": {
+      "fp16": {
+        "N0": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.17101109999930486,
+          "forward_seconds": 70.94928420001088,
+          "total_without_nvidia_smi_seconds": 71.14250679999896,
+          "total_with_nvidia_smi_seconds": 77.04025430000002,
+          "ms_per_query_without_nvidia_smi": 7114.2506799998955,
+          "ms_per_query_with_nvidia_smi": 7704.0254300000015,
+          "nvidia_smi_samples": 134,
+          "nvidia_smi_peak_bytes": 1527775232,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        },
+        "N50000": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.21201260000634647,
+          "forward_seconds": 80.41882950000218,
+          "total_without_nvidia_smi_seconds": 80.66049829999974,
+          "total_with_nvidia_smi_seconds": 81.29974369999945,
+          "ms_per_query_without_nvidia_smi": 8066.0498299999745,
+          "ms_per_query_with_nvidia_smi": 8129.974369999946,
+          "nvidia_smi_samples": 143,
+          "nvidia_smi_peak_bytes": 1585446912,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        }
+      },
+      "fp32": {
+        "N0": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.17165600000225822,
+          "forward_seconds": 15.258799900002487,
+          "total_without_nvidia_smi_seconds": 15.445346900000004,
+          "total_with_nvidia_smi_seconds": 16.066203500000483,
+          "ms_per_query_without_nvidia_smi": 1544.5346900000004,
+          "ms_per_query_with_nvidia_smi": 1606.6203500000483,
+          "nvidia_smi_samples": 28,
+          "nvidia_smi_peak_bytes": 2511339520,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        },
+        "N50000": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.18411249999553547,
+          "forward_seconds": 18.234273000005487,
+          "total_without_nvidia_smi_seconds": 18.43371020000086,
+          "total_with_nvidia_smi_seconds": 18.15416170000026,
+          "ms_per_query_without_nvidia_smi": 1843.371020000086,
+          "ms_per_query_with_nvidia_smi": 1815.4161700000259,
+          "nvidia_smi_samples": 32,
+          "nvidia_smi_peak_bytes": 2510290944,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        }
+      }
+    },
+    "medcpt": {
+      "fp16": {
+        "N0": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.19960710000850668,
+          "forward_seconds": 64.59884710000551,
+          "total_without_nvidia_smi_seconds": 64.82157129999905,
+          "total_with_nvidia_smi_seconds": 66.28915340000094,
+          "ms_per_query_without_nvidia_smi": 6482.157129999905,
+          "ms_per_query_with_nvidia_smi": 6628.915340000094,
+          "nvidia_smi_samples": 117,
+          "nvidia_smi_peak_bytes": 2156920832,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        },
+        "N50000": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.19885499999509193,
+          "forward_seconds": 70.99134810000578,
+          "total_without_nvidia_smi_seconds": 71.21324730000015,
+          "total_with_nvidia_smi_seconds": 70.65638729999955,
+          "ms_per_query_without_nvidia_smi": 7121.324730000015,
+          "ms_per_query_with_nvidia_smi": 7065.638729999955,
+          "nvidia_smi_samples": 125,
+          "nvidia_smi_peak_bytes": 2170552320,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        }
+      },
+      "fp32": {
+        "N0": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.1785611999948742,
+          "forward_seconds": 14.074475700008406,
+          "total_without_nvidia_smi_seconds": 14.267653799999607,
+          "total_with_nvidia_smi_seconds": 14.821410900000046,
+          "ms_per_query_without_nvidia_smi": 1426.7653799999607,
+          "ms_per_query_with_nvidia_smi": 1482.1410900000046,
+          "nvidia_smi_samples": 26,
+          "nvidia_smi_peak_bytes": 1637875712,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        },
+        "N50000": {
+          "queries": 10,
+          "pairs": 500,
+          "padding": "longest",
+          "tokenize_seconds": 0.1839319999999134,
+          "forward_seconds": 15.738862299989705,
+          "total_without_nvidia_smi_seconds": 15.937871000000086,
+          "total_with_nvidia_smi_seconds": 17.37452250000024,
+          "ms_per_query_without_nvidia_smi": 1593.7871000000086,
+          "ms_per_query_with_nvidia_smi": 1737.452250000024,
+          "nvidia_smi_samples": 30,
+          "nvidia_smi_peak_bytes": 1637875712,
+          "warmup_pairs_excluded": 8,
+          "forward_includes_host_to_device": true
+        }
+      }
+    }
+  },
+  "gold_rank_fp16_vs_fp32": {
+    "bge_reranker_base": {
+      "N0": {
+        "questions": 10,
+        "ranks_differ": 0,
+        "mismatches": []
+      },
+      "N50000": {
+        "questions": 10,
+        "ranks_differ": 0,
+        "mismatches": []
+      }
+    },
+    "medcpt": {
+      "N0": {
+        "questions": 10,
+        "ranks_differ": 1,
+        "mismatches": [
+          {
+            "question_index": 5,
+            "fp16_rank": 11,
+            "fp32_rank": 12
+          }
+        ]
+      },
+      "N50000": {
+        "questions": 10,
+        "ranks_differ": 0,
+        "mismatches": []
+      }
+    }
+  },
+  "n0_bge_reranker_base_fp32_full": {
+    "ran": false,
+    "reason": "A question is rescued when fp16 (query, passage) gold rank is not 1 and fp32 (query, passage) gold rank is 1. The full N=0 fp32 run happens only when at least 2 of the 3 questions are rescued.",
+    "rescued": 0
+  },
+  "reproduced_dense_baseline": {
+    "N0": {
+      "1": {
+        "k": 1,
+        "n": 200,
+        "hits": 191,
+        "recall": 0.955,
+        "mrr": 0.955
+      },
+      "5": {
+        "k": 5,
+        "n": 200,
+        "hits": 197,
+        "recall": 0.985,
+        "mrr": 0.9679166666666665
+      },
+      "10": {
+        "k": 10,
+        "n": 200,
+        "hits": 198,
+        "recall": 0.99,
+        "mrr": 0.9686309523809524
+      }
+    },
+    "N50000": {
+      "1": {
+        "k": 1,
+        "n": 200,
+        "hits": 173,
+        "recall": 0.865,
+        "mrr": 0.865
+      },
+      "5": {
+        "k": 5,
+        "n": 200,
+        "hits": 190,
+        "recall": 0.95,
+        "mrr": 0.8971666666666666
+      },
+      "10": {
+        "k": 10,
+        "n": 200,
+        "hits": 193,
+        "recall": 0.965,
+        "mrr": 0.8990059523809524
+      }
+    }
+  }
+}
