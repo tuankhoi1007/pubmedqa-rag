@@ -281,3 +281,96 @@ def test_in_scope_top1_score_comes_from_evidence():
     row = eval_e2e.result_row(_example(1, "yes"), _payload("yes", 0.83))
     assert row["top1_score"] == pytest.approx(0.83)
     assert "top1_score" not in _payload("yes", 0.83)
+
+
+class _Split:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __len__(self):
+        return len(self.rows)
+
+    def select(self, indices):
+        return [self.rows[index] for index in indices]
+
+
+def test_v1_manifest_still_names_the_dataset_block():
+    source = eval_e2e.labeled_question_source(
+        {
+            "dataset": {
+                "id": "qiaojin/PubMedQA",
+                "config": "pqa_labeled",
+                "split": "train",
+                "requested_revision": "rev-v1",
+            }
+        }
+    )
+    assert source == {
+        "id": "qiaojin/PubMedQA",
+        "config": "pqa_labeled",
+        "split": "train",
+        "requested_revision": "rev-v1",
+    }
+
+
+def test_distractor_manifest_loads_labeled_questions_not_artificial(tmp_path, monkeypatch):
+    manifest = {
+        "base": {
+            "dataset_id": "qiaojin/PubMedQA",
+            "config": "pqa_labeled",
+            "split": "train",
+            "requested_revision": "rev-base",
+        },
+        "distractor": {
+            "dataset_id": "qiaojin/PubMedQA",
+            "config": "pqa_artificial",
+            "split": "train",
+            "requested_revision": "rev-base",
+        },
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    seen = {}
+
+    def fake_load(name, config, revision):
+        seen["name"] = name
+        seen["config"] = config
+        seen["revision"] = revision
+        return {
+            "train": _Split(
+                [
+                    {"question": "first", "final_decision": "yes", "pubid": 21645374},
+                    {"question": "second", "final_decision": "no", "pubid": 11},
+                ]
+            )
+        }
+
+    import datasets
+
+    monkeypatch.setattr(datasets, "load_dataset", fake_load)
+    examples = eval_e2e.load_examples(tmp_path, 0, 2)
+
+    assert seen == {
+        "name": "qiaojin/PubMedQA",
+        "config": "pqa_labeled",
+        "revision": "rev-base",
+    }
+    assert examples == [
+        {"index": 0, "pubid": 21645374, "question": "first", "gold": "yes"},
+        {"index": 1, "pubid": 11, "question": "second", "gold": "no"},
+    ]
+
+
+def test_manifest_without_a_question_source_is_rejected():
+    with pytest.raises(RuntimeError, match="missing dataset"):
+        eval_e2e.labeled_question_source({"distractor": {"config": "pqa_artificial"}})
+
+
+def test_n50000_manifest_points_at_the_labeled_split():
+    path = eval_e2e.ROOT / "artifacts" / "pubmedqa-bge-small-distractor-50000" / "manifest.json"
+    if not path.is_file():
+        pytest.skip("N=50000 manifest is missing")
+    source = eval_e2e.labeled_question_source(json.loads(path.read_text(encoding="utf-8")))
+    assert source["id"] == "qiaojin/PubMedQA"
+    assert source["config"] == "pqa_labeled"
+    assert source["split"] == "train"
+    assert source["requested_revision"] == "9001f2853fb87cab8d220904e0de81ac6973b318"

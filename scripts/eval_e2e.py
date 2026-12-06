@@ -547,18 +547,49 @@ def _json_pubid(value):
     return int(value)
 
 
+def labeled_question_source(manifest: dict) -> dict:
+    """Return the labeled-question coordinates stored in an index manifest.
+
+    The v1 manifest keeps them under ``dataset``. A distractor manifest keeps
+    the same labeled split under ``base``. ``distractor`` describes extra
+    passages and is not the question source.
+    """
+    if not isinstance(manifest, dict):
+        raise RuntimeError("manifest is not an object")
+    dataset = manifest.get("dataset")
+    if isinstance(dataset, dict):
+        block = dataset
+        id_key = "id"
+    else:
+        base = manifest.get("base")
+        if not isinstance(base, dict):
+            raise RuntimeError("manifest is missing dataset")
+        block = base
+        id_key = "dataset_id"
+    source = {
+        "id": block.get(id_key),
+        "config": block.get("config"),
+        "split": block.get("split"),
+        "requested_revision": block.get("requested_revision"),
+    }
+    for key, value in source.items():
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"manifest question source {key} is missing")
+    return source
+
+
 def load_examples(artifact_dir: Path, start: int, end: int) -> list[dict]:
     """Train rows ``[start, end)`` at the manifest dataset revision."""
     from datasets import load_dataset
 
     manifest = json.loads((Path(artifact_dir) / "manifest.json").read_text(encoding="utf-8"))
-    dataset_block = manifest["dataset"]
+    source = labeled_question_source(manifest)
     dataset = load_dataset(
-        dataset_block["id"],
-        dataset_block["config"],
-        revision=dataset_block["requested_revision"],
+        source["id"],
+        source["config"],
+        revision=source["requested_revision"],
     )
-    split_name = dataset_block["split"]
+    split_name = source["split"]
     if split_name not in dataset:
         raise KeyError(f"split {split_name!r} is not in the loaded dataset")
     train = dataset[split_name]
