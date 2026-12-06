@@ -37,6 +37,7 @@ python -m venv .venv
 # GPU: install torch from the CUDA 12.6 index first (skip for CPU)
 python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126
 python -m pip install -e ".[dev,index,api,ui]"
+# API without Gradio: python -m pip install -e ".[dev,index,api]" then open http://127.0.0.1:8000/docs
 
 # API key: copy the template and fill GEMINI_API_KEY (.env is gitignored)
 Copy-Item .env.example .env

@@ -21,7 +21,9 @@ An ``out_of_scope`` answer does not use it. Unset or blank disables the cap.
 is a sync endpoint so FastAPI runs ``answer()`` in its threadpool. At most
 ``RAG_MAX_PENDING`` calls (default 4) may be waiting or running; the next one
 gets 503 and ``Retry-After`` immediately. ``GET /`` redirects to the Gradio UI
-at ``/ui``. The UI calls the same ``ask_service`` and the same admission limit.
+at ``/ui``. If Gradio is not installed, that route is skipped, a warning is
+logged, and ``GET /`` redirects to ``/docs``. The UI calls the same
+``ask_service`` and the same admission limit.
 """
 
 from __future__ import annotations
@@ -322,38 +324,43 @@ def create_app(
                 retry_after=exc.retry_after,
             )
 
+    try:
+        import gradio as gr
+        from rag.ui import build_ui
+    except ImportError:
+        logger.warning("gradio is not installed; /ui is disabled")
+        gr = None
+        build_ui = None
+
     @app.get("/", include_in_schema=False)
     def home():
-        return RedirectResponse(url="/ui", status_code=307)
+        return RedirectResponse(url="/ui" if gr is not None else "/docs", status_code=307)
 
-    from rag.ui import build_ui
+    if gr is not None and build_ui is not None:
+        blocks = build_ui(app)
+        gr.mount_gradio_app(
+            app,
+            blocks,
+            path="/ui",
+            theme=blocks.pubmed_theme,
+            css=blocks.pubmed_css,
+            server_name=LOOPBACK_HOST,
+            show_error=False,
+            footer_links=[],
+            ssr_mode=False,
+            pwa=False,
+        )
+        # Starlette only matches the mount at /ui/. Serve the same page at /ui
+        # with a base URL so relative Gradio assets still resolve.
+        mounted_ui = _mounted_ui_app(app)
 
-    import gradio as gr
-
-    blocks = build_ui(app)
-    gr.mount_gradio_app(
-        app,
-        blocks,
-        path="/ui",
-        theme=blocks.pubmed_theme,
-        css=blocks.pubmed_css,
-        server_name=LOOPBACK_HOST,
-        show_error=False,
-        footer_links=[],
-        ssr_mode=False,
-        pwa=False,
-    )
-    # Starlette only matches the mount at /ui/. Serve the same page at /ui
-    # with a base URL so relative Gradio assets still resolve.
-    mounted_ui = _mounted_ui_app(app)
-
-    @app.get("/ui", include_in_schema=False)
-    async def ui_page(request: Request):
-        status, body = await _read_mounted_page(mounted_ui, request)
-        if status == 200:
-            body = body.replace(b'<base href="./" />', b'<base href="/ui/" />', 1)
-        media = "text/html; charset=utf-8" if status == 200 else "text/plain"
-        return HTMLResponse(content=body, status_code=status, media_type=media)
+        @app.get("/ui", include_in_schema=False)
+        async def ui_page(request: Request):
+            status, body = await _read_mounted_page(mounted_ui, request)
+            if status == 200:
+                body = body.replace(b'<base href="./" />', b'<base href="/ui/" />', 1)
+            media = "text/html; charset=utf-8" if status == 200 else "text/plain"
+            return HTMLResponse(content=body, status_code=status, media_type=media)
 
     return app
 

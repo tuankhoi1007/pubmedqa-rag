@@ -1,6 +1,7 @@
 """HTTP API tests. They use a fake engine: no model, no key, and no Gemini call."""
 
 import logging
+import sys
 import threading
 
 import pytest
@@ -426,6 +427,34 @@ def test_factory_does_not_load_or_read_the_api_key(monkeypatch):
         device="cuda",
     )
     assert calls["count"] == 0
+
+
+def test_home_redirects_to_the_ui_when_gradio_is_installed():
+    with TestClient(create_app(FakeEngine(), max_pending=1)) as client:
+        home = client.get("/", follow_redirects=False)
+    assert home.status_code == 307
+    assert home.headers["location"].endswith("/ui")
+
+
+def test_api_serves_health_and_ask_without_gradio(monkeypatch, caplog):
+    monkeypatch.setitem(sys.modules, "gradio", None)
+    engine = FakeEngine()
+    with caplog.at_level(logging.WARNING, logger="rag.api"):
+        app = create_app(engine, max_pending=1)
+    assert any("gradio is not installed" in record.message for record in caplog.records)
+    with TestClient(app) as client:
+        assert engine.loads == 1
+        health = client.get("/health")
+        answer = client.post("/ask", json={"question": QUESTION})
+        home = client.get("/", follow_redirects=False)
+        missing_ui = client.get("/ui")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+    assert answer.status_code == 200
+    assert answer.json()["label"] == "yes"
+    assert home.status_code == 307
+    assert home.headers["location"].endswith("/docs")
+    assert missing_ui.status_code == 404
 
 
 def test_main_binds_loopback_with_one_worker_and_without_reload(monkeypatch):
