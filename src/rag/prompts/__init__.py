@@ -28,11 +28,22 @@ def load_prompt(prompt_id: str = PROMPT_ID) -> str:
 
 
 def render_prompt(question: str, context: str, prompt_id: str = PROMPT_ID) -> str:
-    """Insert this call's question and passages into the template."""
+    """Insert this call's question and passages into the template.
+
+    Both placeholders are replaced in one pass. Text inside a passage is not
+    scanned again, so a passage that contains ``{question}`` stays unchanged.
+    """
     template = load_prompt(prompt_id)
     if template.count("{question}") != 1 or template.count("{context}") != 1:
         raise RuntimeError(f"prompt {prompt_id} is missing its placeholders")
-    return template.replace("{context}", context).replace("{question}", question)
+    if not isinstance(question, str) or not isinstance(context, str):
+        raise TypeError("question and context must be strings")
+    values = {"question": question, "context": context}
+
+    def replace(match: re.Match) -> str:
+        return values[match.group(1)]
+
+    return re.sub(r"\{(question|context)\}", replace, template)
 
 
 def accepted_sources(raw: str, passage_count: int) -> list[int]:
