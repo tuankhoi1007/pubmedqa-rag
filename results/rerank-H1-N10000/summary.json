@@ -1,0 +1,265 @@
+{
+  "experiment": "H1",
+  "artifact_dir": "artifacts\\pubmedqa-bge-small-distractor-10000",
+  "base_dir": "artifacts\\pubmedqa-bge-small-v1",
+  "n_abstracts": 10000,
+  "num_chunks": 34312,
+  "n": 200,
+  "candidates": 50,
+  "order": "first train rows, dataset order, no shuffle",
+  "ranking": "chunk",
+  "deduplicate_pubid": false,
+  "query_batch_size": 8,
+  "query_dtype": "float32",
+  "rerank_max_length": 512,
+  "artifact_manifest_hash": "b346c651657a15c84256fda033293824551b51f2f3669f28ec5623065ec84e46",
+  "artifact_manifest_hash_algorithm": "sha256",
+  "v1_manifest_sha256": "a065df66c45a3e2152fa54b6afd68115c6ac4db20794c701c5307d88a5a99342",
+  "sample_nesting": {
+    "nested": false,
+    "seed": 42,
+    "n_values": [
+      10000,
+      50000
+    ],
+    "note": "The N=10000 and N=50000 corpora are not nested. Both use numpy.random.Generator(seed=42) and then sort the sampled positions, but Generator.choice(size=10000) is not a subset of Generator.choice(size=50000). A curve across N is not a curve over nested corpora."
+  },
+  "baseline_check": {
+    "applied": false,
+    "passed": null,
+    "expected_recall": {
+      "1": 0.865,
+      "5": 0.95,
+      "10": 0.965
+    },
+    "expected_mrr_at_10": 0.899
+  },
+  "metrics": {
+    "baseline": {
+      "1": {
+        "k": 1,
+        "n": 200,
+        "hits": 183,
+        "recall": 0.915,
+        "mrr": 0.915
+      },
+      "5": {
+        "k": 5,
+        "n": 200,
+        "hits": 195,
+        "recall": 0.975,
+        "mrr": 0.9404166666666667
+      },
+      "10": {
+        "k": 10,
+        "n": 200,
+        "hits": 195,
+        "recall": 0.975,
+        "mrr": 0.9404166666666667
+      }
+    },
+    "medcpt": {
+      "1": {
+        "k": 1,
+        "n": 200,
+        "hits": 190,
+        "recall": 0.95,
+        "mrr": 0.95
+      },
+      "5": {
+        "k": 5,
+        "n": 200,
+        "hits": 196,
+        "recall": 0.98,
+        "mrr": 0.9641666666666666
+      },
+      "10": {
+        "k": 10,
+        "n": 200,
+        "hits": 196,
+        "recall": 0.98,
+        "mrr": 0.9641666666666666
+      }
+    },
+    "bge_reranker_base": {
+      "1": {
+        "k": 1,
+        "n": 200,
+        "hits": 153,
+        "recall": 0.765,
+        "mrr": 0.765
+      },
+      "5": {
+        "k": 5,
+        "n": 200,
+        "hits": 181,
+        "recall": 0.905,
+        "mrr": 0.826
+      },
+      "10": {
+        "k": 10,
+        "n": 200,
+        "hits": 189,
+        "recall": 0.945,
+        "mrr": 0.8316587301587302
+      }
+    }
+  },
+  "gold_in_top_50": {
+    "count": 197,
+    "n": 200,
+    "rate": 0.985
+  },
+  "rank_histogram": {
+    "bins": [
+      "1",
+      "2-5",
+      "6-10",
+      "11-50",
+      ">50"
+    ],
+    "baseline": {
+      "1": 183,
+      "2-5": 12,
+      "6-10": 0,
+      "11-50": 2,
+      ">50": 3
+    },
+    "medcpt": {
+      "before": {
+        "1": 183,
+        "2-5": 12,
+        "6-10": 0,
+        "11-50": 2,
+        ">50": 3
+      },
+      "after": {
+        "1": 190,
+        "2-5": 6,
+        "6-10": 0,
+        "11-50": 1,
+        ">50": 3
+      }
+    },
+    "bge_reranker_base": {
+      "before": {
+        "1": 183,
+        "2-5": 12,
+        "6-10": 0,
+        "11-50": 2,
+        ">50": 3
+      },
+      "after": {
+        "1": 153,
+        "2-5": 28,
+        "6-10": 8,
+        "11-50": 8,
+        ">50": 3
+      }
+    }
+  },
+  "r_at_1_vs_baseline": {
+    "medcpt": {
+      "improved": 10,
+      "regressed": 3,
+      "examples_regressed": [
+        {
+          "question_index": 113,
+          "pubid": 22042121,
+          "question": "Perioperative care in an animal model for training in abdominal surgery: is it necessary a preoperative fasting?",
+          "gold_rank_before": 1,
+          "gold_rank_after": 2,
+          "promoted_pubid": 23274098,
+          "promoted_chunk_prefix": "Short-term changes in preoperative nutrition can have profound effects on surgery-related outcomes such as ischemia/reperfusion injury in preclinical "
+        },
+        {
+          "question_index": 145,
+          "pubid": 9427037,
+          "question": "Are endothelial cell patterns of astrocytomas indicative of grade?",
+          "gold_rank_before": 1,
+          "gold_rank_after": 2,
+          "promoted_pubid": 1434531,
+          "promoted_chunk_prefix": "Endothelial cells proliferate during brain development, are quiescent in normal adult brain but proliferate again under pathologic conditions such as "
+        },
+        {
+          "question_index": 157,
+          "pubid": 18243752,
+          "question": "Should chest wall irradiation be included after mastectomy and negative node breast cancer?",
+          "gold_rank_before": 1,
+          "gold_rank_after": 2,
+          "promoted_pubid": 21514739,
+          "promoted_chunk_prefix": "Randomized trials demonstrating decreased locoregional recurrence (LRR) and improved overall survival (OS) in women receiving postmastectomy radiation"
+        }
+      ]
+    },
+    "bge_reranker_base": {
+      "improved": 4,
+      "regressed": 34,
+      "examples_regressed": [
+        {
+          "question_index": 150,
+          "pubid": 28127977,
+          "question": "Are serum leptin levels a prognostic factor in advanced lung cancer?",
+          "gold_rank_before": 1,
+          "gold_rank_after": 23,
+          "promoted_pubid": 24998915,
+          "promoted_chunk_prefix": "The ratio of VEGF/endostatin levels was significantly higher in operable NSCLC patients [median, 10.4; interquartile range (IQR), 5.9-19.8] than in no"
+        },
+        {
+          "question_index": 125,
+          "pubid": 27448572,
+          "question": "Is duration of psychological treatment for depression related to return into treatment?",
+          "gold_rank_before": 1,
+          "gold_rank_after": 16,
+          "promoted_pubid": 22303473,
+          "promoted_chunk_prefix": "A substantial number of caregivers (72/192) developed a depressive or anxiety disorder within 12 months. The intervention was not superior to usual ca"
+        },
+        {
+          "question_index": 157,
+          "pubid": 18243752,
+          "question": "Should chest wall irradiation be included after mastectomy and negative node breast cancer?",
+          "gold_rank_before": 1,
+          "gold_rank_after": 13,
+          "promoted_pubid": 15919266,
+          "promoted_chunk_prefix": "Forty-five stage III patients underwent resection and in 36 it was complete. Thirty-eight stage III patients received radiation therapy. Baseline prog"
+        }
+      ]
+    }
+  },
+  "rerankers": [
+    {
+      "key": "medcpt",
+      "id": "ncbi/MedCPT-Cross-Encoder",
+      "requested_revision": "71caf65d4927987813984f54c284405a13fcca49",
+      "max_length": 512,
+      "dtype": "float16",
+      "num_labels": 1,
+      "score": "logit",
+      "batch_size": 8,
+      "warmup_pairs": 8,
+      "ms_per_query": 6196.013834000005,
+      "elapsed_seconds": 1239.202766800001,
+      "scoring_peak_allocated_bytes": 306147328,
+      "scoring_peak_gpu_used_bytes": 634388480
+    },
+    {
+      "key": "bge_reranker_base",
+      "id": "BAAI/bge-reranker-base",
+      "requested_revision": "2cfc18c9415c912f9d8155881c133215df768a70",
+      "max_length": 512,
+      "dtype": "float16",
+      "num_labels": 1,
+      "score": "logit",
+      "batch_size": 8,
+      "warmup_pairs": 8,
+      "ms_per_query": 7210.424846000005,
+      "elapsed_seconds": 1442.084969200001,
+      "scoring_peak_allocated_bytes": 643758592,
+      "scoring_peak_gpu_used_bytes": 774897664
+    }
+  ],
+  "device": {
+    "type": "cuda",
+    "name": "NVIDIA GeForce GTX 1650"
+  }
+}

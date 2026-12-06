@@ -39,6 +39,7 @@ index = [
   "transformers==5.20.2",
   "datasets==5.1.0",
   "huggingface_hub==2.4.0",
+  "rank-bm25==0.2.2",
 ]
 
 [tool.setuptools.packages.find]
