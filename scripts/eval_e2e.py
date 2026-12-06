@@ -434,12 +434,16 @@ def result_row(example: dict, result: dict) -> dict:
     sources = result.get("sources")
     if not isinstance(sources, list):
         raise RuntimeError(f"answer() for index {example['index']} sources must be a list")
+    raw_response = result.get("raw_response")
+    if not isinstance(raw_response, str):
+        raise RuntimeError(f"answer() for index {example['index']} raw_response must be a string")
     row = {
         "index": example["index"],
         "pubid": example["pubid"],
         "question": example["question"],
         "gold": example["gold"],
         "pred": label,
+        "raw_response": raw_response,
         "top1_score": top1_score,
         "sources": sources,
         "latency": float(result["latency_seconds"]),

@@ -260,6 +260,7 @@ def test_none_matches_the_default_engine_and_does_not_call_a_reranker(tmp_path, 
         "question",
         "gold",
         "pred",
+        "raw_response",
         "top1_score",
         "sources",
         "latency",
@@ -459,6 +460,7 @@ def test_fake_answer_writes_rerank_fields_and_a_nondefault_slice(tmp_path):
                 "sources": [1],
                 "prompt_id": "exp10",
                 "top1_score": 0.91,
+                "raw_response": "Answer: yes",
                 "rerank": {"ms": 4.0, "dense_ranks": [4, 1], "ranks": [1, 2]},
             }
 
@@ -476,6 +478,7 @@ def test_fake_answer_writes_rerank_fields_and_a_nondefault_slice(tmp_path):
     assert stored["dense_ranks"] == [4, 1]
     assert stored["rerank_ranks"] == [1, 2]
     assert stored["rerank_ms"] == pytest.approx(4.0)
+    assert stored["raw_response"] == "Answer: yes"
     assert summary["config"]["start"] == 0
     assert summary["config"]["end"] == 2
     assert summary["config"]["reranker"] == "medcpt"

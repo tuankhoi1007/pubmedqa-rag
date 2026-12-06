@@ -283,6 +283,28 @@ def test_in_scope_top1_score_comes_from_evidence():
     assert "top1_score" not in _payload("yes", 0.83)
 
 
+def test_new_rows_store_raw_response(tmp_path):
+    payload = _payload("yes", 0.9)
+    row = eval_e2e.result_row(_example(200, "yes"), payload)
+    assert row["raw_response"] == "Answer: yes"
+    scoped = _payload("out_of_scope", 0.4)
+    scoped["raw_response"] = ""
+    assert eval_e2e.result_row(_example(201, "no"), scoped)["raw_response"] == ""
+    missing = dict(payload)
+    del missing["raw_response"]
+    with pytest.raises(RuntimeError, match="raw_response"):
+        eval_e2e.result_row(_example(202, "yes"), missing)
+
+    eval_e2e.run_questions(
+        [_example(200, "yes")],
+        FakeEngine([payload]),
+        tmp_path,
+        limit=None,
+        config=CONFIG,
+    )
+    assert _lines(tmp_path / "per_question.jsonl")[0]["raw_response"] == "Answer: yes"
+
+
 class _Split:
     def __init__(self, rows):
         self.rows = rows
