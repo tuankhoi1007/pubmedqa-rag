@@ -1,0 +1,23 @@
+{
+  "metadata": [
+    {"chunk_id": 0, "pubid": 21645374, "text": "gold sentence inside the dense candidates"},
+    {"chunk_id": 1, "pubid": 21645374, "text": "gold sentence outside the dense top 50"},
+    {"chunk_id": 2, "pubid": 111, "text": "a different abstract"}
+  ],
+  "top50_chunk_ids": [0, 2],
+  "cache": {
+    "index": 7,
+    "pubid": 21645374,
+    "v1_chunk_ids": [0],
+    "v1_scores": [0.81],
+    "d50_chunk_ids": [0, 2],
+    "d50_scores": [0.77, 0.7],
+    "medcpt_order": [1, 0],
+    "medcpt_logits": [0.2, 1.4]
+  },
+  "e2e": {
+    "v1": {"top1_score": 0.81, "sources": [1]},
+    "dense": {"top1_score": 0.77, "sources": []},
+    "medcpt": {"top1_score": 0.77, "sources": [1], "dense_ranks": [2], "rerank_ranks": [1]}
+  }
+}
