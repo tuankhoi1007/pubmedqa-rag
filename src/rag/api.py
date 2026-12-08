@@ -1,7 +1,9 @@
 """Local HTTP API in front of :class:`rag.engine.RAGEngine`.
 
-Not medical advice. Retrieval, the exp10 prompt, Gemini generation, and the
-shared rate limiter are unchanged.
+Not medical advice. The default path is still the local FAISS index, the
+exp10 prompt, and Gemini. ``RAG_RETRIEVER=live`` searches PubMed instead.
+``RAG_RERANKER=medcpt`` loads MedCPT during startup. The Gemini rate limiter
+is unchanged.
 
 Run one worker from the repository root::
 
@@ -12,8 +14,11 @@ keep its own 15 requests per 60 seconds and the two together would pass the
 quota. The command binds ``127.0.0.1`` and does not auto-reload.
 
 ``RAG_DEVICE`` selects the embedding device. When it is unset or blank, the
-engine stays on ``cuda`` for the local GPU. ``RAG_DAILY_LIMIT``, when set to a
-positive integer, caps Gemini calls in this process until 00:00 UTC. That gate
+engine stays on ``cuda`` for the local GPU. ``RAG_RETRIEVER`` is ``faiss``
+or ``live`` (default ``faiss``). ``RAG_RERANKER`` is ``none`` or ``medcpt``
+(default ``none``). ``NCBI_EMAIL`` is required only for a live search.
+``RAG_DAILY_LIMIT``, when set to a positive integer, caps Gemini calls in this
+process until 00:00 UTC. That gate
 sits in front of the 15-request limiter and does not take one of its slots.
 An ``out_of_scope`` answer does not use it. Unset or blank disables the cap.
 
@@ -172,7 +177,11 @@ class AskRequest(BaseModel):
 
 
 class PassageModel(BaseModel):
-    """One retrieved chunk. ``text`` may already be shortened."""
+    """One retrieved chunk. ``text`` may already be shortened.
+
+    ``score`` is a dense inner product for the FAISS index. For live PubMed
+    it is a MedCPT logit or a 1-based PubMed rank; see ``score_kind``.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
@@ -181,6 +190,10 @@ class PassageModel(BaseModel):
     pubid: int | str
     score: float
     text: str
+    year: str | None = None
+    journal: str | None = None
+    url: str | None = None
+    score_kind: str | None = None
 
     @field_validator("pubid", mode="before")
     @classmethod
@@ -191,7 +204,11 @@ class PassageModel(BaseModel):
 
 
 class SourceModel(BaseModel):
-    """A cited passage. ``pubid`` is text so JSON does not emit a number."""
+    """A cited passage. ``pubid`` is text so JSON does not emit a number.
+
+    ``score`` is not assumed to be an inner product. Live answers set
+    ``score_kind`` to ``medcpt_logit`` or ``pubmed_rank``.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
@@ -200,6 +217,10 @@ class SourceModel(BaseModel):
     pubid: str
     score: float
     text: str
+    year: str | None = None
+    journal: str | None = None
+    url: str | None = None
+    score_kind: str | None = None
 
     @field_validator("pubid", mode="before")
     @classmethod
@@ -223,6 +244,7 @@ class AskResponse(BaseModel):
     top1_score: float | None = None
     raw_response: str | None = None
     evidence: list[PassageModel] | None = None
+    retrieval_query: str | None = None
 
 
 class HealthResponse(BaseModel):
@@ -275,6 +297,9 @@ def create_app(
             config = RAGConfig(
                 artifact_dir=DEFAULT_ARTIFACT_DIR,
                 device=_device_from_environment(),
+                retriever=_choice_from_environment("RAG_RETRIEVER", ("faiss", "live"), "faiss"),
+                reranker=_choice_from_environment("RAG_RERANKER", ("none", "medcpt"), "none"),
+                live_retmax=_live_retmax_from_environment(),
             )
         if not isinstance(config, RAGConfig):
             raise TypeError("config must be a RAGConfig")
@@ -378,11 +403,51 @@ async def _lifespan(app: FastAPI):
             app.state.ready = False
             logger.exception("RAG engine failed to start")
         else:
-            app.state.ready = True
+            app.state.ready = _warmup_reranker(engine)
         yield
     finally:
         app.state.ready = False
         await _invoke_close(getattr(engine, "_client", None))
+
+
+def _choice_from_environment(name: str, allowed: tuple[str, ...], default: str) -> str:
+    """Read one enum-like environment variable. Blank keeps the default."""
+    raw = os.environ.get(name, "")
+    if not isinstance(raw, str):
+        return default
+    value = raw.strip().lower()
+    if not value:
+        return default
+    if value not in allowed:
+        choices = " or ".join(allowed)
+        raise ValueError(f"{name} must be {choices}")
+    return value
+
+
+def _live_retmax_from_environment() -> int:
+    """Blank keeps 20. A live search never asks PubMed for more than 50 ids."""
+    raw = os.environ.get("RAG_LIVE_RETMAX", "").strip()
+    if not raw:
+        return 20
+    if not raw.isdigit() or not 1 <= int(raw) <= 50:
+        raise ValueError("RAG_LIVE_RETMAX must be an integer from 1 to 50")
+    return int(raw)
+
+
+def _warmup_reranker(engine: object) -> bool:
+    """Score one pair when MedCPT is selected. Other rerankers stay idle."""
+    if getattr(getattr(engine, "config", None), "reranker", None) != "medcpt":
+        return True
+    warmup = getattr(engine, "warmup_reranker", None)
+    if not callable(warmup):
+        logger.error("MedCPT warmup is not available")
+        return False
+    try:
+        warmup()
+    except Exception:
+        logger.exception("MedCPT warmup failed")
+        return False
+    return True
 
 
 def _device_from_environment() -> str:
@@ -462,6 +527,11 @@ def _response_from_payload(payload: dict, debug: bool) -> AskResponse:
     }
     if payload.get("top1_score") is not None:
         body["top1_score"] = payload["top1_score"]
+    retrieval = payload.get("retrieval")
+    if isinstance(retrieval, dict):
+        query = retrieval.get("query")
+        if isinstance(query, str) and query:
+            body["retrieval_query"] = query
     if debug:
         body["raw_response"] = payload["raw_response"]
         body["evidence"] = [_passage(row, shorten=False) for row in evidence]
@@ -477,13 +547,18 @@ def _passage(row: dict, *, shorten: bool, pubid_as_str: bool = False) -> dict[st
     pubid = row["pubid"]
     if pubid_as_str:
         pubid = str(pubid)
-    return {
+    body: dict[str, object] = {
         "rank": row["rank"],
         "chunk_id": row["chunk_id"],
         "pubid": pubid,
         "score": row["score"],
         "text": text,
     }
+    for key in ("year", "journal", "url", "score_kind"):
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            body[key] = value
+    return body
 
 
 def _gemini_status(kind: str) -> tuple[int, str, str]:

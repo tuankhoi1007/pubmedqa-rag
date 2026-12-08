@@ -7,7 +7,14 @@ from fastapi.testclient import TestClient
 
 from rag.api import create_app
 from rag.gemini import DailyLimitError, GeminiRequestError
-from rag.ui import OUT_OF_SCOPE_MESSAGE, VALIDATION_MESSAGE, answer_question, build_ui
+from rag.ui import (
+    LIVE_OUT_OF_SCOPE_MESSAGE,
+    OUT_OF_SCOPE_MESSAGE,
+    VALIDATION_MESSAGE,
+    _format_score,
+    answer_question,
+    build_ui,
+)
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:Using `httpx` with `starlette.testclient`:starlette.exceptions.StarletteDeprecationWarning"
@@ -171,3 +178,31 @@ def test_ui_page_loads_and_root_redirects():
     assert '<base href="/ui/" />' in page.text
     assert "PubMedQA" in page.text
     assert "yes/no" in page.text.lower() or "yes, no" in page.text.lower()
+
+
+def test_live_score_is_not_rendered_as_an_inner_product():
+    assert _format_score(-1.5) == "-1.5"
+    payload = _payload()
+    payload["evidence"][0]["score"] = -1.5
+    payload["evidence"][0]["score_kind"] = "medcpt_logit"
+    payload["evidence"][0]["journal"] = "Heart"
+    payload["evidence"][0]["year"] = "2020"
+    payload["retrieval"] = {"query": "aspirin OR trial"}
+    engine = FakeEngine(payload=payload)
+    _notice, label, _latency, sources, _raw = answer_question(_ready_app(engine), QUESTION)
+    assert "YES" in label
+    assert "MedCPT logit -1.5" in sources
+    assert "Heart 2020" in sources
+    assert "PubMed query: aspirin OR trial" in sources
+    assert "https://pubmed.ncbi.nlm.nih.gov/21645374/" in sources
+
+
+def test_live_out_of_scope_does_not_use_the_corpus_message():
+    payload = _payload(label="out_of_scope")
+    payload["sources"] = []
+    payload["retrieval"] = {"query": "capital OR france"}
+    engine = FakeEngine(payload=payload)
+    _notice, label, _latency, sources, _raw = answer_question(_ready_app(engine), QUESTION)
+    assert LIVE_OUT_OF_SCOPE_MESSAGE in label
+    assert OUT_OF_SCOPE_MESSAGE not in label
+    assert "PubMed query: capital OR france" in sources

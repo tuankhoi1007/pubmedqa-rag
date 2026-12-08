@@ -120,6 +120,25 @@ class MedCPTReranker:
             "ms": (time.perf_counter() - started) * 1000.0,
         }
 
+    def count_truncated(self, query: str, texts: list[str]) -> int:
+        """Count pairs whose tokens exceed ``MAX_LENGTH`` before truncation."""
+        self.load()
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        if not texts:
+            return 0
+        tokenizer = self._tokenizer
+        if tokenizer is None:
+            raise RuntimeError("MedCPTReranker.load() has not been called")
+        encoded = tokenizer(
+            [query] * len(texts),
+            texts,
+            add_special_tokens=True,
+            padding=False,
+            truncation=False,
+        )
+        return sum(len(ids) > MAX_LENGTH for ids in encoded["input_ids"])
+
     def _score_texts(self, query: str, texts: list[str]) -> list[float]:
         import torch
 

@@ -7,7 +7,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
-from rag.api import DAILY_LIMIT_DETAIL, LOOPBACK_HOST, create_app, main
+from rag.api import DAILY_LIMIT_DETAIL, LOOPBACK_HOST, _response_from_payload, create_app, main
 from rag.engine import RAGConfig, RAGEngine
 from rag.gemini import DailyLimitConfigError, DailyLimitError, GeminiRequestError
 
@@ -411,6 +411,11 @@ def test_blank_rag_device_keeps_cuda(monkeypatch):
 def test_factory_does_not_load_or_read_the_api_key(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("RAG_DEVICE", raising=False)
+    monkeypatch.delenv("RAG_RETRIEVER", raising=False)
+    monkeypatch.delenv("RAG_RERANKER", raising=False)
+    monkeypatch.delenv("RAG_LIVE_RETMAX", raising=False)
+    monkeypatch.delenv("NCBI_EMAIL", raising=False)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
     calls = {"count": 0}
 
     def forbid():
@@ -473,3 +478,66 @@ def test_main_binds_loopback_with_one_worker_and_without_reload(monkeypatch):
     assert captured["kwargs"]["workers"] == 1
     assert captured["kwargs"]["reload"] is False
     assert "0.0.0.0" not in str(captured)
+
+
+def test_server_env_selects_live_without_requiring_ncbi_email(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("NCBI_EMAIL", raising=False)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    monkeypatch.setenv("RAG_RETRIEVER", "live")
+    monkeypatch.setenv("RAG_RERANKER", "none")
+    monkeypatch.setenv("RAG_LIVE_RETMAX", "12")
+    app = create_app()
+    config = app.state.engine.config
+    assert config.retriever == "live"
+    assert config.reranker == "none"
+    assert config.live_retmax == 12
+    assert app.state.engine.loaded is False
+
+
+def test_invalid_retriever_env_is_rejected(monkeypatch):
+    monkeypatch.setenv("RAG_RETRIEVER", "web")
+    with pytest.raises(ValueError, match="RAG_RETRIEVER"):
+        create_app()
+
+
+def test_lifespan_warms_medcpt_before_serving():
+    class Config:
+        reranker = "medcpt"
+
+    class Engine:
+        def __init__(self):
+            self.config = Config()
+            self.loads = 0
+            self.warmed = 0
+
+        def load_resources(self):
+            self.loads += 1
+
+        def warmup_reranker(self):
+            self.warmed += 1
+
+    engine = Engine()
+    with TestClient(create_app(engine, max_pending=1)):
+        assert engine.loads == 1
+        assert engine.warmed == 1
+
+
+def test_faiss_response_omits_live_fields_and_live_score_may_be_negative():
+    faiss = _response_from_payload(_payload(), debug=False).model_dump(exclude_none=True)
+    assert "retrieval_query" not in faiss
+    assert "url" not in faiss["sources"][0]
+    assert "score_kind" not in faiss["sources"][0]
+    live = _payload()
+    live["evidence"][0]["score"] = -1.5
+    live["evidence"][0]["url"] = "https://pubmed.ncbi.nlm.nih.gov/21645374/"
+    live["evidence"][0]["score_kind"] = "medcpt_logit"
+    live["evidence"][0]["year"] = "2020"
+    live["evidence"][0]["journal"] = "Heart"
+    live["retrieval"] = {"query": "aspirin OR trial"}
+    dumped = _response_from_payload(live, debug=True).model_dump(exclude_none=True)
+    assert dumped["retrieval_query"] == "aspirin OR trial"
+    assert dumped["sources"][0]["score"] == -1.5
+    assert dumped["sources"][0]["score_kind"] == "medcpt_logit"
+    assert dumped["evidence"][0]["journal"] == "Heart"
+    assert dumped["sources"][0]["url"] == "https://pubmed.ncbi.nlm.nih.gov/21645374/"
