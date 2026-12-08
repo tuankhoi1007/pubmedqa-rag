@@ -4,6 +4,11 @@
 on-disk ``IndexFlatIP`` artifact. Scores are inner products of L2-normalized
 vectors, not confidence probabilities. ``answer`` fills the exp10 prompt for
 the question it was given and calls an injected Gemini client.
+
+``reranker`` defaults to ``none`` and does not import a cross-encoder.
+``medcpt`` fetches ``rerank_candidates``, reorders them, and keeps
+``top_k`` for the prompt. Evidence scores stay dense inner products.
+The out-of-scope gate uses the dense rank-1 score from before that reorder.
 Not medical advice.
 """
 
@@ -66,6 +71,8 @@ class RAGConfig:
     generation_model: str = DEFAULT_GENERATION_MODEL
     prompt_id: str = PROMPT_ID
     min_score: float | None = None
+    reranker: str = "none"
+    rerank_candidates: int = 50
 
     def __post_init__(self) -> None:
         artifact_dir = Path(self.artifact_dir)
@@ -82,6 +89,16 @@ class RAGConfig:
         object.__setattr__(self, "generation_model", self.generation_model.strip())
         object.__setattr__(self, "prompt_id", self.prompt_id.strip())
         object.__setattr__(self, "min_score", _resolve_min_score(self.min_score))
+        if self.reranker not in ("none", "medcpt"):
+            raise ValueError("reranker must be 'none' or 'medcpt'")
+        if (
+            isinstance(self.rerank_candidates, bool)
+            or not isinstance(self.rerank_candidates, int)
+            or self.rerank_candidates < 1
+        ):
+            raise ValueError("rerank_candidates must be a positive integer")
+        if self.reranker != "none" and self.rerank_candidates < self.top_k:
+            raise ValueError("rerank_candidates must be >= top_k")
 
 
 @dataclass(frozen=True)
@@ -101,13 +118,15 @@ class Evidence:
 class RAGEngine:
     """Retrieve PubMed passages and ask the configured generator."""
 
-    def __init__(self, config: RAGConfig, client=None) -> None:
+    def __init__(self, config: RAGConfig, client=None, *, reranker=None) -> None:
         if not isinstance(config, RAGConfig):
             raise TypeError("config must be a RAGConfig")
         if client is not None and not callable(getattr(client, "generate", None)):
             raise TypeError("client must provide generate(prompt, model)")
         self.config = config
         self._client = client
+        self._injected_reranker = reranker
+        self._reranker_impl = None
         self._loaded = False
         self._index = None
         self._rows: list[dict] | None = None
@@ -140,48 +159,34 @@ class RAGEngine:
         self._loaded = True
 
     def retrieve(self, question: str) -> list[Evidence]:
-        """Return the top chunks for ``question`` in index order.
+        """Return the chunks that would enter the prompt, in prompt order.
+
+        With ``reranker="none"`` this is the dense top-k in index order.
+        With ``medcpt`` it is the reranked top-k. ``score`` is always the
+        dense inner product of that chunk, never a cross-encoder logit.
 
         Raises:
             RuntimeError: ``load_resources`` has not completed.
             ValueError: ``question`` is empty or only whitespace.
         """
-        if not self._loaded:
-            raise RuntimeError("RAGEngine.load_resources() has not been called")
-        if not isinstance(question, str) or not question.strip():
-            raise ValueError("question must be a non-empty string")
-        rows = self._rows
-        index = self._index
-        embedder = self._embedder
-        if rows is None or index is None or embedder is None:
-            raise RuntimeError("RAGEngine.load_resources() has not been called")
-
-        import numpy as np
-
-        vectors = np.asarray(embedder.embed([question]))
-        if vectors.ndim != 2 or vectors.shape != (1, index.d):
-            raise RuntimeError(
-                f"query embedding shape {getattr(vectors, 'shape', None)} "
-                f"does not match index dimension {index.d}"
-            )
-        matrix = np.ascontiguousarray(vectors, dtype=np.float32)
-        scores, ids = index.search(matrix, self.config.top_k)
-        evidence: list[Evidence] = []
-        for offset, chunk_id in enumerate(ids[0].tolist()):
-            chunk_id = int(chunk_id)
-            if chunk_id < 0 or chunk_id >= len(rows):
-                raise RuntimeError(f"search returned invalid chunk id {chunk_id}")
-            row = rows[chunk_id]
-            evidence.append(
-                Evidence(
-                    rank=offset + 1,
-                    chunk_id=chunk_id,
-                    pubid=row["pubid"],
-                    text=row["text"],
-                    score=float(scores[0, offset]),
-                )
-            )
+        hits = self._dense_hits(question)
+        if self.config.reranker == "none":
+            return hits
+        evidence, _meta = self._rerank_hits(question, hits)
         return evidence
+
+    def reranker_info(self) -> dict[str, object] | None:
+        """Load the configured reranker and describe it. ``none`` loads nothing."""
+        if self.config.reranker == "none":
+            return None
+        impl = self._ensure_reranker()
+        return {
+            "name": self.config.reranker,
+            "revision": impl.revision,
+            "dtype": impl.dtype,
+            "batch_size": impl.batch_size,
+            "device": impl.device_name,
+        }
 
     def answer(self, question: str) -> dict[str, object]:
         """Retrieve evidence and generate a label for this ``question``.
@@ -193,10 +198,13 @@ class RAGEngine:
         passage numbers accepted from the response. A generator exception
         propagates; it is not turned into ``maybe`` or ``parse_fail``.
 
-        When the top retrieved score is below ``config.min_score``, the label
-        is ``out_of_scope``. That return has empty ``sources``, ``top1_score``,
-        and ``latency_seconds``. It does not build a prompt, call Gemini, or
-        acquire the rate limiter. A score equal to ``min_score`` is in scope.
+        When the dense rank-1 score is below ``config.min_score``, the label
+        is ``out_of_scope``. That score is the inner product from before any
+        rerank. The return includes that ``top1_score`` and ``latency_seconds``,
+        with empty ``sources``. It does not build a prompt, call Gemini, call
+        the reranker, or acquire the rate limiter. A score equal to
+        ``min_score`` is in scope. An in-scope reranked answer still reports
+        that same dense rank-1 value as ``top1_score``.
 
         Raises:
             RuntimeError: ``load_resources`` has not completed.
@@ -205,15 +213,16 @@ class RAGEngine:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         started = time.perf_counter()
-        evidence = self.retrieve(question)
-        if not evidence:
+        hits = self._dense_hits(question)
+        if not hits:
             raise RuntimeError("retrieve returned no passages")
-        top1_score = float(evidence[0].score)
+        top1_score = float(hits[0].score)
+        shown = hits[: self.config.top_k]
         if top1_score < self.config.min_score:
             return {
                 "label": "out_of_scope",
                 "raw_response": "",
-                "evidence": _evidence_dicts(evidence),
+                "evidence": _evidence_dicts(shown),
                 "latency_seconds": time.perf_counter() - started,
                 "rate_limit_wait_seconds": 0.0,
                 "generation_seconds": 0.0,
@@ -221,6 +230,11 @@ class RAGEngine:
                 "prompt_id": self.config.prompt_id,
                 "top1_score": top1_score,
             }
+        if self.config.reranker == "none":
+            evidence = shown
+            rerank_meta = None
+        else:
+            evidence, rerank_meta = self._rerank_hits(question, hits)
         context = build_context([(item.pubid, item.text) for item in evidence])
         prompt = render_prompt(question, context, self.config.prompt_id)
         client = self._client
@@ -241,7 +255,7 @@ class RAGEngine:
             raw = ""
         if not isinstance(raw, str):
             raise TypeError("generation client must return a string")
-        return {
+        payload: dict[str, object] = {
             "label": parse_label(raw),
             "raw_response": raw,
             "evidence": _evidence_dicts(evidence),
@@ -251,6 +265,91 @@ class RAGEngine:
             "sources": accepted_sources(raw, len(evidence)),
             "prompt_id": self.config.prompt_id,
         }
+        if rerank_meta is not None:
+            payload["top1_score"] = top1_score
+            payload["rerank"] = rerank_meta
+        return payload
+
+    def _dense_hits(self, question: str) -> list[Evidence]:
+        if not self._loaded:
+            raise RuntimeError("RAGEngine.load_resources() has not been called")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a non-empty string")
+        rows = self._rows
+        index = self._index
+        embedder = self._embedder
+        if rows is None or index is None or embedder is None:
+            raise RuntimeError("RAGEngine.load_resources() has not been called")
+
+        import numpy as np
+
+        fetch_k = self.config.top_k if self.config.reranker == "none" else self.config.rerank_candidates
+        vectors = np.asarray(embedder.embed([question]))
+        if vectors.ndim != 2 or vectors.shape != (1, index.d):
+            raise RuntimeError(
+                f"query embedding shape {getattr(vectors, 'shape', None)} "
+                f"does not match index dimension {index.d}"
+            )
+        matrix = np.ascontiguousarray(vectors, dtype=np.float32)
+        scores, ids = index.search(matrix, fetch_k)
+        evidence: list[Evidence] = []
+        for offset, chunk_id in enumerate(ids[0].tolist()):
+            chunk_id = int(chunk_id)
+            if chunk_id < 0 or chunk_id >= len(rows):
+                raise RuntimeError(f"search returned invalid chunk id {chunk_id}")
+            row = rows[chunk_id]
+            evidence.append(
+                Evidence(
+                    rank=offset + 1,
+                    chunk_id=chunk_id,
+                    pubid=row["pubid"],
+                    text=row["text"],
+                    score=float(scores[0, offset]),
+                )
+            )
+        return evidence
+
+    def _ensure_reranker(self):
+        if self._reranker_impl is not None:
+            return self._reranker_impl
+        if self._injected_reranker is not None:
+            impl = self._injected_reranker
+        else:
+            from rag.rerank import MedCPTReranker
+
+            impl = MedCPTReranker(device=self.config.device)
+        if not callable(getattr(impl, "load", None)) or not callable(getattr(impl, "rerank", None)):
+            raise TypeError("reranker must provide load() and rerank(query, texts)")
+        impl.load()
+        self._reranker_impl = impl
+        return impl
+
+    def _rerank_hits(self, question: str, hits: list[Evidence]) -> tuple[list[Evidence], dict[str, object]]:
+        impl = self._ensure_reranker()
+        result = impl.rerank(question, [item.text for item in hits])
+        order = [int(index) for index in result["order"]]
+        if sorted(order) != list(range(len(hits))):
+            raise RuntimeError("reranker returned an invalid order")
+        evidence: list[Evidence] = []
+        dense_ranks: list[int] = []
+        for rank, index in enumerate(order[: self.config.top_k], start=1):
+            item = hits[index]
+            dense_ranks.append(item.rank)
+            evidence.append(
+                Evidence(
+                    rank=rank,
+                    chunk_id=item.chunk_id,
+                    pubid=item.pubid,
+                    text=item.text,
+                    score=item.score,
+                )
+            )
+        meta = {
+            "ms": float(result["ms"]),
+            "dense_ranks": dense_ranks,
+            "ranks": [item.rank for item in evidence],
+        }
+        return evidence, meta
 
     def _read_artifact(self):
         import faiss
@@ -266,7 +365,16 @@ class RAGEngine:
         _check_manifest(manifest)
         index = faiss.read_index(str(index_path))
         rows = _read_metadata(metadata_path)
-        _check_alignment(index, rows, manifest, self.config.top_k)
+        if self.config.reranker == "none":
+            _check_alignment(index, rows, manifest, self.config.top_k)
+        else:
+            _check_alignment(
+                index,
+                rows,
+                manifest,
+                self.config.rerank_candidates,
+                "rerank_candidates",
+            )
         return index, rows, manifest
 
     def _load_manifest_embedder(self, manifest: dict) -> TextEmbedder:
@@ -361,7 +469,7 @@ def _read_metadata(path: Path) -> list[dict]:
     return rows
 
 
-def _check_alignment(index, rows: list[dict], manifest: dict, top_k: int) -> None:
+def _check_alignment(index, rows: list[dict], manifest: dict, top_k: int, limit_name: str = "top_k") -> None:
     import faiss
 
     if not isinstance(index, faiss.IndexFlatIP):
@@ -378,7 +486,7 @@ def _check_alignment(index, rows: list[dict], manifest: dict, top_k: int) -> Non
             f"manifest num_chunks={num_chunks}"
         )
     if top_k > index.ntotal:
-        raise RuntimeError(f"top_k {top_k} exceeds index size {index.ntotal}")
+        raise RuntimeError(f"{limit_name} {top_k} exceeds index size {index.ntotal}")
     for position, row in enumerate(rows):
         chunk_id = row.get("chunk_id")
         if isinstance(chunk_id, bool) or not isinstance(chunk_id, int) or chunk_id != position:
