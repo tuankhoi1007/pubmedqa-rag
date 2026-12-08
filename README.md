@@ -51,13 +51,32 @@ Five hundred questions, indexes 200–699. Accuracy is `pred == gold` on every s
 | 50k distractor index, dense only | 292/500 | 58.4% | 0.482 | 0 |
 | 50k distractor index, dense + MedCPT rerank | 335/500 | 67.0% | 0.529 | 0 |
 
-The v1 index is a ceiling. It contains the gold abstract of every labeled question and only 3,358 passages, so retrieval almost always hits. The 50k distractor index is the realistic setting: the same questions are searched with 50,000 extra abstracts in the way. On that index, MedCPT reranking lifts accuracy from 58.4% to 67.0%, still below the ceiling.
+The v1 index is a ceiling. It contains the gold abstract of every labeled question and only 3,358 passages, so retrieval almost always hits. The 50k distractor index is the realistic setting: the same questions are searched with 50,000 extra abstracts in the way. On that index, MedCPT reranking lifts accuracy from 58.4% to 67.0%, still below the ceiling. Quote accuracy from that 50k setting. Live PubMed search is not part of this table.
 
 An unparsed row has an empty `pred` or a `pred` outside `yes` / `no` / `maybe`, including `parse_fail` and `out_of_scope`. Each run has 0 unparsed rows and 0 empty predictions. Accuracy keeps those rows in the denominator, so one would count as wrong. `_prf` does not add a fourth F1 for them. For the gold label they are false negatives (`gold == label` and `pred != label`). They are not false positives of yes, no, or maybe, because the prediction is not that label.
 
 **Retrieval on the dev slice** (rows 0–199, v1 index, dense; a hit is any passage from the gold abstract): Recall@5 0.985, MRR@5 0.968, Recall@10 0.990, MRR@10 0.969. BM25 reached Recall@5 0.945, and hybrid RRF did not beat dense.
 
 On the v1 held-out run, maybe remains the weak label: F1 0.111, support 40, and 6 of 68 maybe predictions are correct.
+
+## Live PubMed mode
+
+`RAG_RETRIEVER=live` searches PubMed through NCBI E-utilities instead of the local FAISS index. The FAISS path, including the held-out numbers above, stays the same. This mode has **not** been evaluated for accuracy. A PubMedQA question is taken from a PubMed abstract, so a live search will almost always find that same paper. An accuracy on those questions would not measure retrieval. Quote accuracy only from the 50k distractor index.
+
+The live path sends `esearch` (`db=pubmed`, `sort=relevance`, `retmax` 20 by default, at most 50). If PubMed reports fewer than three hits, it searches once more with stopwords removed and the remaining words joined by `OR`, still sorted by relevance. The query that supplied the ids is returned as `retrieval_query`. `efetch` reads the title, abstract, year, and journal. Articles with no abstract are dropped. If none remain, the label is `out_of_scope` and Gemini is not called.
+
+MedCPT and the prompt see `Title. Abstract`. Year and journal are metadata, not part of that text. The passage is truncated at 512 tokens; the count is logged. With `RAG_RERANKER=medcpt` (the setting `try_live.py` uses), `score` is the MedCPT logit, and a higher logit is better. With `reranker=none`, `score` is the 1-based PubMed rank, and 1 is the first hit. Neither number is a FAISS inner product, and the 0.68 gate is not used. Each cited source includes the PMID and `https://pubmed.ncbi.nlm.nih.gov/<PMID>/`.
+
+`NCBI_EMAIL` is required only for a live search. `NCBI_API_KEY` is optional. Both are read from the environment. Without a key the client stays at or below 3 requests per second; with a key, at or below 10. Requests time out after 10 seconds and retry on HTTP 429 and 5xx. Responses are cached in `artifacts/pubmed-live-cache/`, which is already gitignored. When `RAG_RERANKER=medcpt`, the server loads and warms MedCPT during startup so the first question does not pay the model load. On one CPU, scoring 50, 100, and 150 pairs took about 12s, 24s, and 37s, which is why `retmax` stays at 20 unless you raise it, and why it cannot exceed 50.
+
+```powershell
+$env:NCBI_EMAIL = "you@example.com"
+$env:RAG_RETRIEVER = "live"
+$env:RAG_RERANKER = "medcpt"
+python scripts/try_live.py "Does aspirin reduce the risk of myocardial infarction?"
+```
+
+`try_live.py` calls NCBI and Gemini for that one question. Leave `NCBI_API_KEY` unset unless you have one; do not commit either value.
 
 ## Reproduce
 
@@ -114,12 +133,13 @@ python -m scripts.analysis.run --cache-dir C:\path\to\cache
 3. **The v1 accuracy is a ceiling.** Retrieval over 1,000 gold abstracts is close to PubMedQA's reasoning-required setup. Quote the 50k rows for a search that can miss.
 4. **"maybe" is mostly wrong** on the ceiling run (F1 0.111). The conclusion (`long_answer`) is not in the retrieved context.
 5. **The dev split was reused for tuning.** Prompt and `top_k` were chosen on rows `[0, 200)`. Quote the held-out numbers.
-6. **The generator is a paid API with quotas.** The demo is a local server, not a public deployment. MedCPT stays off unless a run sets `--reranker medcpt`.
+6. **The generator is a paid API with quotas.** The demo is a local server, not a public deployment. MedCPT stays off unless a run sets `--reranker medcpt` or `RAG_RERANKER=medcpt`.
+7. **Live PubMed mode has no accuracy number.** It is a search demo. The evaluated comparison is the 50k table above.
 
 ## Layout
 
-- `src/rag/`: `core.py`, `embedding.py`, `engine.py`, `rerank.py`, `gemini.py`, `api.py`, `ui.py`, `prompts/`
-- `scripts/`: index build, evaluation, and `python -m scripts.analysis.run`
+- `src/rag/`: `core.py`, `embedding.py`, `engine.py`, `rerank.py`, `pubmed_live.py`, `gemini.py`, `api.py`, `ui.py`, `prompts/`
+- `scripts/`: index build, evaluation, `python scripts/try_live.py`, and `python -m scripts.analysis.run`
 - `tests/`: pytest
 - `notebooks/`: original Colab experiments
 
