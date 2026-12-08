@@ -18,3 +18,7 @@ artifacts/
 !results/scope/
 !results/scope/*.json
 !results/scope/README.md
+results/*.run.log
+results/*.run.err
+docs/H1-false-negative-review.vi.md
+docs/Hieu gi ghi do.docx

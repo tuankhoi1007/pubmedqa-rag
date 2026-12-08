@@ -1,0 +1,87 @@
+{
+  "top_k": 3,
+  "v1": [
+    {"chunk_id": 0, "pubid": "GA", "text": "a"},
+    {"chunk_id": 1, "pubid": "GB", "text": "b0"},
+    {"chunk_id": 2, "pubid": "GB", "text": "b1"},
+    {"chunk_id": 3, "pubid": "GC", "text": "c0"},
+    {"chunk_id": 4, "pubid": "GC", "text": "c1"},
+    {"chunk_id": 5, "pubid": "GD", "text": "d0"},
+    {"chunk_id": 6, "pubid": "GD", "text": "d1"},
+    {"chunk_id": 7, "pubid": "GE", "text": "e0"},
+    {"chunk_id": 8, "pubid": "GE", "text": "e1"},
+    {"chunk_id": 9, "pubid": "LX", "text": "lx"},
+    {"chunk_id": 10, "pubid": "LY", "text": "ly"}
+  ],
+  "dist": [
+    {"chunk_id": 0, "pubid": "GA", "text": "a"},
+    {"chunk_id": 1, "pubid": "GB", "text": "b0"},
+    {"chunk_id": 2, "pubid": "GB", "text": "b1"},
+    {"chunk_id": 3, "pubid": "GC", "text": "c0"},
+    {"chunk_id": 4, "pubid": "GC", "text": "c1"},
+    {"chunk_id": 5, "pubid": "GD", "text": "d0"},
+    {"chunk_id": 6, "pubid": "GD", "text": "d1"},
+    {"chunk_id": 7, "pubid": "GE", "text": "e0"},
+    {"chunk_id": 8, "pubid": "GE", "text": "e1"},
+    {"chunk_id": 9, "pubid": "LX", "text": "lx"},
+    {"chunk_id": 10, "pubid": "LY", "text": "ly"},
+    {"chunk_id": 11, "pubid": "ART", "text": "art"}
+  ],
+  "questions": [
+    {
+      "index": 10,
+      "gold": "yes",
+      "pubid": "GA",
+      "pred": {"v1": "yes", "dense": "yes", "medcpt": "no"},
+      "v1": [0, 9, 10],
+      "v1_scores": [0.9, 0.4, 0.6],
+      "d50": [0, 11, 9, 10],
+      "order": [0, 2, 3, 1],
+      "sources": {"v1": [1], "dense": [1], "medcpt": [1]}
+    },
+    {
+      "index": 11,
+      "gold": "yes",
+      "pubid": "GB",
+      "pred": {"v1": "no", "dense": "no", "medcpt": "yes"},
+      "v1": [1, 9, 10],
+      "v1_scores": [0.2, 0.2, 0.2],
+      "d50": [1, 11, 9, 10, 2],
+      "order": [0, 3, 2, 1, 4],
+      "sources": {"v1": [1], "dense": [1], "medcpt": [1]}
+    },
+    {
+      "index": 12,
+      "gold": "yes",
+      "pubid": "GC",
+      "pred": {"v1": "yes", "dense": "no", "medcpt": "no"},
+      "v1": [3, 9, 4],
+      "v1_scores": [0.2, 0.2, 0.2],
+      "d50": [3, 11, 9, 10, 4],
+      "order": [0, 3, 2, 1, 4],
+      "sources": {"v1": [1], "dense": [1], "medcpt": [1]}
+    },
+    {
+      "index": 13,
+      "gold": "yes",
+      "pubid": "GD",
+      "pred": {"v1": "maybe", "dense": "maybe", "medcpt": "maybe"},
+      "v1": [9, 10, 0],
+      "v1_scores": [0.2, 0.2, 0.2],
+      "d50": [11, 9, 10, 0],
+      "order": [1, 2, 3, 0],
+      "sources": {"v1": [], "dense": [], "medcpt": []}
+    },
+    {
+      "index": 14,
+      "gold": "yes",
+      "pubid": "GE",
+      "pred": {"v1": "yes", "dense": "yes", "medcpt": "yes"},
+      "v1": [7, 8, 9],
+      "v1_scores": [0.2, 0.2, 0.2],
+      "d50": [7, 8, 11, 9],
+      "order": [0, 3, 2, 1],
+      "sources": {"v1": [1], "dense": [1], "medcpt": [1]}
+    }
+  ]
+}

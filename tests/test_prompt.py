@@ -59,6 +59,16 @@ def test_render_inserts_the_call_question():
     assert LACE_QUESTION not in second
 
 
+def test_render_does_not_fill_placeholders_that_arrive_inside_the_passage():
+    context = "[1] (pubid 1) see {question} and \\1 here"
+    question = "Does {context} stay?"
+    rendered = render_prompt(question, context)
+
+    assert "see {question} and \\1 here" in rendered
+    assert "Question: Does {context} stay?" in rendered
+    assert rendered.count("Does {context} stay?") == 1
+
+
 def test_unknown_prompt_id_is_rejected():
     with pytest.raises(KeyError, match="unknown prompt_id"):
         load_prompt("exp9")

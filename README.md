@@ -1,105 +1,129 @@
+[![CI](https://github.com/tuankhoi1007/pubmedqa-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/tuankhoi1007/pubmedqa-rag/actions/workflows/ci.yml)
+
 # pubmedqa-rag
 
-Retrieval-augmented question answering over [PubMedQA](https://pubmedqa.github.io/) ([Jin et al., 2019](https://aclanthology.org/D19-1259/)): given a biomedical research question, retrieve PubMed abstract passages and answer **yes / no / maybe** with cited sources.
+Retrieval-augmented question answering over [PubMedQA](https://pubmedqa.github.io/) ([Jin et al., 2019](https://aclanthology.org/D19-1259/), EMNLP): given a biomedical research question, retrieve PubMed abstract passages and answer **yes / no / maybe** with cited sources.
 
 > Research demo only. **Not medical advice.**
 
 ![v1 local demo](docs/demo.gif)
 
-## How v1 works
+## Pipeline
+
+The evaluated system embeds the question, searches a FAISS index, optionally reranks with MedCPT, and asks Gemini to answer from the passages that remain.
 
 ```mermaid
 flowchart LR
-  A[Gradio UI /ui] -->|POST /ask| B[FastAPI]
-  B --> C[Embed question<br/>bge-small-en-v1.5]
-  C --> D[FAISS top-10]
-  D -->|top-1 < 0.68| X[out_of_scope<br/>no LLM call]
-  D --> E[Prompt exp10]
-  E --> F[Gemini 3.5 Flash Lite]
-  F --> G[Label + sources]
+  A[Question] --> B[bge-small-en-v1.5]
+  B --> C[FAISS IndexFlatIP]
+  C -->|rank-1 score below 0.68| X[out_of_scope]
+  C -->|top-50| D[MedCPT cross-encoder]
+  D -->|top-10| E[Prompt exp10]
+  E --> F[gemini-3.5-flash-lite]
 ```
 
-- **Corpus:** every `context.contexts` passage of the 1,000 `pqa_labeled` abstracts (3,358 chunks). The `long_answer` (the abstract's conclusion) is not indexed.
-- **Embedding:** `BAAI/bge-small-en-v1.5`, CLS pooling, L2-normalized, no query prefix. Dataset and model revisions are pinned in `manifest.json`.
-- **Index:** FAISS `IndexFlatIP` (exact cosine search).
-- **Generation:** top-10 passages, prompt `src/rag/prompts/exp10.txt`, `gemini-3.5-flash-lite`. The model writes a short reasoning and ends with `Answer: yes|no|maybe`.
-- **Out-of-scope gate:** if the best passage scores below 0.68, the API answers `out_of_scope` without calling Gemini.
-- **Serving:** FastAPI (`POST /ask`, `GET /health`) with the Gradio UI mounted at `/ui`, one worker, shared rate limiter (15 requests / 60 s).
+- **Embedding:** `BAAI/bge-small-en-v1.5`, CLS pooling, L2-normalized, no query prefix. FAISS `IndexFlatIP` is exact inner-product search.
+- **Reranker:** `ncbi/MedCPT-Cross-Encoder` in float32, Hugging Face revision `71caf65d4927987813984f54c284405a13fcca49`. It scores the dense top-50 and the generator sees the top-10. The library default is `reranker=none`, which keeps the dense top-10 and does not load MedCPT. MedCPT is the cross-encoder from [Jin et al., 2023](https://doi.org/10.1093/bioinformatics/btad651), Bioinformatics.
+- **Generation:** prompt `exp10` (`src/rag/prompts/exp10.txt`) and `gemini-3.5-flash-lite`. The model writes a short reasoning and ends with `Answer: yes|no|maybe`. `top_k` is 10.
+- **Out-of-scope gate:** if the best dense score, measured before any rerank, is below 0.68, the answer is `out_of_scope` and Gemini is not called.
+- **Corpus:** passages from `pqa_labeled` only (the v1 index: 1,000 abstracts, 3,358 chunks), or that index plus 50,000 `pqa_artificial` distractors. The abstract conclusion (`long_answer`) is not indexed.
+- **Serving:** FastAPI (`POST /ask`, `GET /health`) with Gradio at `/ui`, one worker, shared limiter (15 requests / 60 s).
 
-## Run locally (Windows PowerShell)
+## Splits
 
-Requirements: Python 3.10, a Gemini API key. An NVIDIA GPU is optional (tested on a GTX 1650 4 GB); set `RAG_DEVICE=cpu` without one.
+`pqa_labeled` train order has 1,000 rows, indexed 0–999.
+
+| Split | Rows | Use |
+|---|---|---|
+| Dev | `[0, 200)` | Prompt and `top_k` tuning |
+| Held-out | `[200, 700)` | The 500-question numbers below |
+| Test | `[700, 1000)` | Not used |
+
+`[700, 1000)` is rows 700–999.
+
+## Held-out results
+
+Five hundred questions, indexes 200–699. Accuracy is `pred == gold` on every stored row. Macro-F1 is the unweighted mean of the yes, no, and maybe F1 scores from `eval_e2e._prf`, rounded to three decimals from 0.5487237979819583, 0.4822631888624472, and 0.5289441513250757. The same three values come from `scripts.analysis.stats.macro_f1`.
+
+| Setting | Correct | Accuracy | Macro-F1 | Unparsed |
+|---|---:|---:|---:|---:|
+| v1 index (1,000 gold abstracts, ceiling) | 355/500 | 71.0% | 0.549 | 0 |
+| 50k distractor index, dense only | 292/500 | 58.4% | 0.482 | 0 |
+| 50k distractor index, dense + MedCPT rerank | 335/500 | 67.0% | 0.529 | 0 |
+
+The v1 index is a ceiling. It contains the gold abstract of every labeled question and only 3,358 passages, so retrieval almost always hits. The 50k distractor index is the realistic setting: the same questions are searched with 50,000 extra abstracts in the way. On that index, MedCPT reranking lifts accuracy from 58.4% to 67.0%, still below the ceiling.
+
+An unparsed row has an empty `pred` or a `pred` outside `yes` / `no` / `maybe`, including `parse_fail` and `out_of_scope`. Each run has 0 unparsed rows and 0 empty predictions. Accuracy keeps those rows in the denominator, so one would count as wrong. `_prf` does not add a fourth F1 for them. For the gold label they are false negatives (`gold == label` and `pred != label`). They are not false positives of yes, no, or maybe, because the prediction is not that label.
+
+**Retrieval on the dev slice** (rows 0–199, v1 index, dense; a hit is any passage from the gold abstract): Recall@5 0.985, MRR@5 0.968, Recall@10 0.990, MRR@10 0.969. BM25 reached Recall@5 0.945, and hybrid RRF did not beat dense.
+
+On the v1 held-out run, maybe remains the weak label: F1 0.111, support 40, and 6 of 68 maybe predictions are correct.
+
+## Reproduce
+
+Python 3.10. A Gemini API key is required only for the end-to-end commands. A GPU is optional. CI uses the CPU wheel; a local CUDA 12.6 machine can use the first torch line instead.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# GPU: install torch from the CUDA 12.6 index first (skip for CPU)
-python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126
+# CPU, including CI. For a local CUDA 12.6 GPU, use the cu126 index instead.
+python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -e ".[dev,index,api,ui]"
 
-# API key: copy the template and fill GEMINI_API_KEY (.env is gitignored)
+# Key from the environment. .env is gitignored; the template has an empty value.
 Copy-Item .env.example .env
 
-# Build the index once (no Gemini calls)
 python scripts/build_index.py --out-dir artifacts/pubmedqa-bge-small-v1
-
-# Start the server, then open http://127.0.0.1:8000/ui
 python -m uvicorn rag.api:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-Optional environment variables: `RAG_DEVICE` (`cuda` by default), `RAG_DAILY_LIMIT` (cap on Gemini calls per day), `RAG_MAX_PENDING` (default 4).
-
-Reproduce the numbers below:
+Open `http://127.0.0.1:8000/ui`. The API without Gradio is `python -m pip install -e ".[dev,index,api]"`. Optional variables: `RAG_DEVICE` (`cuda` by default; set `cpu` when there is no GPU), `RAG_DAILY_LIMIT`, `RAG_MAX_PENDING` (default 4).
 
 ```powershell
-pytest -q                                                    # unit tests, no Gemini / FAISS calls
+python -m pytest -q
+
 python scripts/eval_retrieval.py --artifact-dir artifacts/pubmedqa-bge-small-v1 --out-dir results/my-retrieval
-python scripts/eval_e2e.py --out-dir results/my-e2e         # calls Gemini: 500 questions, about 500 requests
+
+# Each eval_e2e command calls Gemini for 500 held-out questions.
+python scripts/eval_e2e.py --start 200 --end 700 --artifacts artifacts/pubmedqa-bge-small-v1 --reranker none --out-dir results/my-e2e-v1
+
+python scripts/build_distractor_index.py --base-dir artifacts/pubmedqa-bge-small-v1 --out-dir artifacts/pubmedqa-bge-small-distractor-50000 --n 50000 --seed 42
+
+python scripts/eval_e2e.py --start 200 --end 700 --artifacts artifacts/pubmedqa-bge-small-distractor-50000 --reranker none --out-dir results/my-e2e-dense-50k
+
+python scripts/eval_e2e.py --start 200 --end 700 --artifacts artifacts/pubmedqa-bge-small-distractor-50000 --reranker medcpt --rerank-candidates 50 --out-dir results/my-e2e-medcpt-50k
 ```
 
-## Results (v1)
+`eval_retrieval.py` does not call Gemini. The three `eval_e2e.py` commands do. `GEMINI_API_KEY` is read from the environment.
 
-Splits of `pqa_labeled` (train order): rows 0–199 were used for development (prompt and `top_k` tuning), rows 200–699 are the held-out evaluation set, and rows 700–999 are kept untouched for a future test.
+## Offline analysis
 
-**Retrieval** (rows 0–199, dense, a hit means a passage from the gold abstract is retrieved), from `results/retrieval-pubmedqa-bge-small-v1/summary.json`:
+This path does not call Gemini and does not load MedCPT unless `--score-medcpt` is passed. There is no default cache path. The directory must already contain `data/review2/recon_raw.jsonl`, `data/review3/v1_medcpt_logits.jsonl`, and `data/review3/recon_dev.jsonl`.
 
-| Metric | @5 | @10 |
-|---|---|---|
-| Recall | 0.985 | 0.990 |
-| MRR | 0.968 | 0.969 |
+```powershell
+python -m scripts.analysis.run --cache-dir C:\path\to\cache
+```
 
-BM25 on the same questions reached Recall@5 0.945 and hybrid (RRF) did not beat dense, so v1 uses dense only.
+`PUBMEDQA_ANALYSIS_CACHE` is the same directory when `--cache-dir` is omitted. The command writes `results/analysis-heldout-YYYYMMDD` and refuses to overwrite that directory if it already exists. Running the file directly (`python scripts/analysis/run.py`) is rejected.
 
-**End to end** (held-out rows 200–699, n = 500), from `results/e2e-heldout-exp10-k10/summary.json`:
+## Limitations
 
-| Metric | Value |
-|---|---|
-| Accuracy | **0.710** (95% Wilson CI 0.669–0.748) |
-| Macro-F1 | 0.549 |
-| Always-"yes" baseline | 0.570 |
-| Parse failures / out-of-scope | 0 / 0 |
-
-| Label | Precision | Recall | F1 | Support |
-|---|---|---|---|---|
-| yes | 0.852 | 0.807 | 0.829 | 285 |
-| no | 0.735 | 0.680 | 0.706 | 175 |
-| maybe | 0.088 | 0.150 | 0.111 | 40 |
-
-Out-of-scope gate (`results/scope/`): on a held-out set of 200 in-domain questions, 30 paraphrases and 30 new off-topic questions, it blocked 0% of valid questions and 100% of off-topic ones.
-
-## Known limitations of v1
-
-1. **Retrieval is easy by construction.** The corpus contains the gold abstract of every question, and only 3,358 passages. Recall@5 0.985 says little about a real search over PubMed; the setting is close to PubMedQA's reasoning-required setup. A distractor-corpus experiment (adding `pqa_artificial` abstracts) is the first step of v2.
-2. **"maybe" is mostly wrong.** F1 0.11: the model predicts maybe 68 times but only 6 are correct, and 34 of 40 gold-maybe questions get yes or no. Part of the cause is that the conclusion (`long_answer`) is not in the context, so the model has to infer the authors' verdict from the results.
-3. **Vanilla RAG, no training.** Off-the-shelf embedding, no reranker, no fine-tuning; gains so far come from prompt rules only.
-4. **Development set was reused for tuning.** Prompt and `top_k` were picked on rows 0–199; only the held-out numbers above should be quoted.
-5. **Depends on a paid API with quotas.** Gemini free tier (15 requests / min, daily cap), so the demo runs locally rather than as a public deployment.
+1. **Each reported configuration was run once.** The spread across repeated Gemini calls was not measured, so a small difference is not enough to conclude that one configuration is better.
+2. **The test split is unused.** Rows `[700, 1000)` are still held back.
+3. **The v1 accuracy is a ceiling.** Retrieval over 1,000 gold abstracts is close to PubMedQA's reasoning-required setup. Quote the 50k rows for a search that can miss.
+4. **"maybe" is mostly wrong** on the ceiling run (F1 0.111). The conclusion (`long_answer`) is not in the retrieved context.
+5. **The dev split was reused for tuning.** Prompt and `top_k` were chosen on rows `[0, 200)`. Quote the held-out numbers.
+6. **The generator is a paid API with quotas.** The demo is a local server, not a public deployment. MedCPT stays off unless a run sets `--reranker medcpt`.
 
 ## Layout
 
-- `src/rag/`: library (`core.py` pure helpers, `embedding.py`, `gemini.py` adapter and rate limiter, `engine.py` RAGEngine, `api.py` FastAPI + Gradio, `prompts/`)
-- `scripts/`: index build and evaluation scripts
+- `src/rag/`: `core.py`, `embedding.py`, `engine.py`, `rerank.py`, `gemini.py`, `api.py`, `ui.py`, `prompts/`
+- `scripts/`: index build, evaluation, and `python -m scripts.analysis.run`
 - `tests/`: pytest
 - `notebooks/`: original Colab experiments
-- `results/`: evaluation summaries
+
+## References
+
+- Jin, Q., Dhingra, B., Liu, Z., Cohen, W., and Lu, X. (2019). PubMedQA: A Dataset for Biomedical Research Question Answering. *Proceedings of EMNLP-IJCNLP*. https://aclanthology.org/D19-1259/
+- Jin, Q., Kim, W., Chen, Q., Comeau, D. C., Yeganova, L., Wilbur, W. J., and Lu, Z. (2023). MedCPT: Contrastive Pre-trained Transformers with large-scale PubMed search logs for zero-shot biomedical information retrieval. *Bioinformatics*. https://doi.org/10.1093/bioinformatics/btad651
