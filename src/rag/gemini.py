@@ -5,12 +5,18 @@ slept 5 seconds on every other error. This module does not do that.
 
 Serving policy in use:
 - timeout 30 seconds, the notebook ``HttpOptions(timeout=30000)``
-- one attempt, and that attempt acquires the shared rate limit immediately
-  before the SDK call
+- one try plus at most 3 retries on a timeout or HTTP 429, 500, or 503
+- each attempt acquires the shared rate limit immediately before the SDK call
+- between retries, wait an exponential backoff with jitter, and at least as
+  long as a numeric or HTTP-date ``Retry-After`` (capped at 60 seconds)
 - ``generate_content(model=..., contents=prompt)`` with no temperature and no
   other generation config
-- a failed request raises ``GeminiRequestError`` and still consumes its slot
-- no sleep after the response
+- when the retries are exhausted, raise ``GeminiRequestError`` with the status
+  code and the attempt count; do not invent a label
+- that failure is logged with the HTTP status, the exception class, the retry
+  count, and ``Retry-After`` when the header was present; the prompt and the
+  API key are not logged
+- a failed attempt still consumes its limiter slot and its daily-gate slot
 
 The process shares one limiter for this quota: at most 15 starts in any 60
 seconds, and at least 4.1 seconds between starts. Fourteen gaps of 4.1 seconds
@@ -22,23 +28,18 @@ The model and API key are never swapped to avoid a limit.
 ``RAG_DAILY_LIMIT`` is a separate gate in front of this limiter. It counts
 Gemini calls in this process and, when the count reaches the limit, rejects
 the call until 00:00 UTC without taking a limiter slot. A blank or missing
-value leaves the gate open. ``out_of_scope`` never reaches Gemini, so it does
-not count. The gate resets when the UTC date changes and when the process
-restarts.
-
-Proposed limit if a retry is added later, still not the notebook loop:
-- at most 2 attempts
-- each attempt acquires its own rate-limit slot
-- retry only a timeout or HTTP 429
-- wait at most 1 second before that second attempt, in addition to the limiter
-- then raise ``GeminiRequestError``
-- do not turn either failure into ``maybe`` or ``parse_fail``
+value leaves the gate open. A live answer that never calls Gemini does not
+count. The gate resets when the UTC date changes and when the process
+restarts. A retry that cannot reserve the daily gate stops and raises the
+upstream request error instead of hiding it.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -49,7 +50,10 @@ from datetime import datetime, time as datetime_time, timedelta, timezone
 from typing import Literal
 
 SERVING_TIMEOUT_MS = 30_000
-SERVING_MAX_ATTEMPTS = 1
+SERVING_MAX_ATTEMPTS = 4
+RETRY_BASE_SECONDS = 0.5
+RETRY_AFTER_CAP_SECONDS = 60.0
+_RETRY_STATUSES = frozenset({429, 500, 503})
 DEFAULT_GENERATION_MODEL = "gemini-3.5-flash-lite"
 QUOTA_MAX_REQUESTS = 15
 QUOTA_WINDOW_SECONDS = 60.0
@@ -58,20 +62,37 @@ MIN_START_INTERVAL_SECONDS = 4.1
 
 ErrorKind = Literal["timeout", "rate_limit", "other"]
 _TIMEOUT_TYPES: tuple[type[BaseException], ...] | None = None
+logger = logging.getLogger("rag.gemini")
 
 
 class GeminiRequestError(RuntimeError):
     """The Gemini request failed. This is not a parsed label.
 
-    ``kind`` is ``timeout``, ``rate_limit``, or ``other``. The message stays
-    generic. The original SDK exception remains on ``__cause__``.
+    ``kind`` is ``timeout``, ``rate_limit``, or ``other``. The message names
+    the HTTP status when the SDK stored one. It does not contain a label, a
+    URL, or the API key. The original SDK exception remains on ``__cause__``.
     """
 
-    def __init__(self, message: str, *, kind: ErrorKind) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: ErrorKind,
+        status_code: int | None = None,
+        attempts: int = 1,
+        exception_type: str | None = None,
+        retry_after: str | None = None,
+    ) -> None:
         if kind not in ("timeout", "rate_limit", "other"):
             raise ValueError("kind must be timeout, rate_limit, or other")
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+            raise ValueError("attempts must be a positive integer")
         super().__init__(message)
         self.kind: ErrorKind = kind
+        self.status_code = status_code
+        self.attempts = attempts
+        self.exception_type = exception_type
+        self.retry_after = retry_after
 
 
 def _timeout_types() -> tuple[type[BaseException], ...]:
@@ -126,13 +147,130 @@ def request_kind(exc: BaseException) -> ErrorKind:
     return "other"
 
 
+def _retryable(exc: BaseException) -> bool:
+    """True for a timeout or HTTP 429, 500, or 503. Other 4xx stay put."""
+    if request_kind(exc) in ("timeout", "rate_limit"):
+        return True
+    return _structured_status(exc) in _RETRY_STATUSES
+
+
+def _exception_type_name(exc: BaseException) -> str:
+    return f"{type(exc).__module__}.{type(exc).__qualname__}"
+
+
+def _retry_after_for_log(exc: BaseException) -> str | None:
+    """Retry-After when it is a number or an HTTP date. Anything else is ``present``."""
+    raw = _header(exc, "Retry-After")
+    if raw is None:
+        return None
+    text = " ".join(str(raw).split())
+    if not text or len(text) > 80:
+        return "present"
+    try:
+        value = float(text)
+    except ValueError:
+        value = None
+    else:
+        if math.isfinite(value) and value >= 0:
+            return text
+        return "present"
+    try:
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        when = None
+    if when is not None:
+        return text
+    return "present"
+
+
+def _log_gemini_failure(exc: BaseException, status: int | None, attempts: int) -> None:
+    """Record the failure. The prompt and the API key stay out of this line."""
+    retry_after = _retry_after_for_log(exc)
+    logger.error(
+        "Gemini request failed status=%s exception=%s retries=%s retry_after=%s",
+        "-" if status is None else status,
+        _exception_type_name(exc),
+        attempts - 1,
+        "-" if retry_after is None else retry_after,
+    )
+
+
+def _request_error(exc: BaseException, status: int | None, attempts: int) -> GeminiRequestError:
+    if status is None:
+        message = "Gemini request failed"
+    else:
+        message = f"Gemini request failed with status {status}"
+    _log_gemini_failure(exc, status, attempts)
+    return GeminiRequestError(
+        message,
+        kind=request_kind(exc),
+        status_code=status,
+        attempts=attempts,
+        exception_type=_exception_type_name(exc),
+        retry_after=_retry_after_for_log(exc),
+    )
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    """Seconds from a Retry-After header. Missing or unreadable means none."""
+    raw = _header(exc, "Retry-After")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        value = None
+    else:
+        if math.isfinite(value) and value >= 0:
+            return min(value, RETRY_AFTER_CAP_SECONDS)
+        return None
+    try:
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    delay = (when - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(delay):
+        return None
+    if delay < 0:
+        return 0.0
+    return min(delay, RETRY_AFTER_CAP_SECONDS)
+
+
+def _header(exc: BaseException, name: str) -> object | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) if response is not None else None
+    if headers is None:
+        headers = getattr(exc, "headers", None)
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(name)
+    except Exception:
+        return None
+
+
 @dataclass(frozen=True)
 class GenerationResult:
-    """One Gemini attempt after it has left the rate limiter."""
- 
+    """One completed Gemini call, including any retries that preceded it."""
+
     text: str
     rate_limit_wait_seconds: float
     generation_seconds: float
+    attempts: int = 1
 
 
 class GeminiRateLimiter:
@@ -331,13 +469,16 @@ def require_api_key(env: Mapping[str, str]) -> str:
 
 
 class GeminiClient:
-    """Call the Google GenAI SDK once. Pass ``sdk_client`` in tests."""
+    """Call the Google GenAI SDK. Pass ``sdk_client`` in tests."""
 
     def __init__(
         self,
         api_key: str,
         timeout_ms: int = SERVING_TIMEOUT_MS,
         sdk_client=None,
+        *,
+        sleep: Callable[[float], None] | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise RuntimeError("GEMINI_API_KEY is not set")
@@ -346,36 +487,79 @@ class GeminiClient:
         self._api_key = api_key
         self._timeout_ms = timeout_ms
         self._sdk_client = sdk_client
+        self._sleep = time.sleep if sleep is None else sleep
+        self._rng = random.Random() if rng is None else rng
 
-    def generate(self, prompt: str, model: str) -> GenerationResult:
-        """One request. No retry and no generation config.
+    def generate(
+        self,
+        prompt: str,
+        model: str,
+        *,
+        max_attempts: int | None = None,
+    ) -> GenerationResult:
+        """Send the prompt. Retry a timeout or HTTP 429, 500, or 503.
 
-        The daily gate runs first. A rejection does not take a limiter slot.
-        The shared limiter is acquired immediately before this attempt. A
-        later retry loop must acquire again inside each attempt. The SDK
-        timeout is unchanged and the scheduling lock is not held while the
-        SDK runs.
+        The daily gate runs first on every attempt. A rejection on the first
+        attempt does not take a limiter slot. A rejection on a later attempt
+        stops the retry and raises the upstream error. The shared limiter is
+        acquired immediately before each SDK call. The scheduling lock is not
+        held while the SDK runs. No generation config is sent.
         """
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
-        shared_daily_limit().reserve(configured_daily_limit())
+        allowed = SERVING_MAX_ATTEMPTS if max_attempts is None else max_attempts
+        if isinstance(allowed, bool) or not isinstance(allowed, int) or allowed < 1:
+            raise ValueError("max_attempts must be a positive integer")
         limiter = shared_gemini_limiter()
-        rate_limit_wait_seconds = limiter.acquire()
-        started = limiter.clock()
-        try:
-            response = self._sdk().models.generate_content(model=model, contents=prompt)
-        except GeminiRequestError:
-            raise
-        except Exception as exc:
-            raise GeminiRequestError("Gemini request failed", kind=request_kind(exc)) from exc
-        text = getattr(response, "text", None)
-        if not isinstance(text, str):
-            text = ""
-        return GenerationResult(
-            text=text,
-            rate_limit_wait_seconds=rate_limit_wait_seconds,
-            generation_seconds=limiter.clock() - started,
-        )
+        rate_wait = 0.0
+        started: float | None = None
+        last_exc: BaseException | None = None
+        last_status: int | None = None
+        completed = 0
+        for index in range(allowed):
+            try:
+                shared_daily_limit().reserve(configured_daily_limit())
+            except DailyLimitError:
+                if last_exc is None:
+                    raise
+                break
+            rate_wait += limiter.acquire()
+            if started is None:
+                started = limiter.clock()
+            try:
+                response = self._sdk().models.generate_content(model=model, contents=prompt)
+            except GeminiRequestError:
+                raise
+            except Exception as exc:
+                completed = index + 1
+                last_exc = exc
+                last_status = _structured_status(exc)
+                if index + 1 == allowed or not _retryable(exc):
+                    raise _request_error(exc, last_status, completed) from exc
+                self._sleep(self._retry_delay(index, exc))
+                continue
+            text = getattr(response, "text", None)
+            if not isinstance(text, str):
+                text = ""
+            finished = limiter.clock()
+            origin = started if started is not None else finished
+            return GenerationResult(
+                text=text,
+                rate_limit_wait_seconds=rate_wait,
+                generation_seconds=finished - origin,
+                attempts=index + 1,
+            )
+        if last_exc is None:
+            raise GeminiRequestError("Gemini request failed", kind="other", attempts=1)
+        raise _request_error(last_exc, last_status, completed) from last_exc
+
+    def _retry_delay(self, failed_index: int, exc: BaseException) -> float:
+        base = RETRY_BASE_SECONDS * (2**failed_index)
+        delay = base * self._rng.uniform(0.5, 1.0)
+        retry_after = _retry_after_seconds(exc)
+        if retry_after is not None and retry_after > delay:
+            delay = retry_after
+        return delay
 
     def _sdk(self):
         if self._sdk_client is not None:
