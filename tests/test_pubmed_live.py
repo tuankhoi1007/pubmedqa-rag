@@ -363,3 +363,20 @@ def test_esearch_json_round_trip_uses_the_count_not_only_the_page(tmp_path, monk
     assert result.query == "aspirin AND trial AND outcome"
     assert result.esearch_count == 80
     assert transport.requests[0].url.params["retmax"] == "20"
+
+
+def test_fetch_articles_reads_cached_titles_without_http(tmp_path):
+    cache = PubmedCache(tmp_path / "eutils.sqlite")
+    cache.put_article(Article(pmid="123", title="Cached title", abstract="A", year="2020", journal="J"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(request.url.path)
+
+    retriever = LivePubMedRetriever(cache=cache, transport=httpx.MockTransport(handler))
+    try:
+        found = retriever.fetch_articles(["123", "123", "nope", ""])
+    finally:
+        retriever.close()
+
+    assert list(found) == ["123"]
+    assert found["123"].title == "Cached title"

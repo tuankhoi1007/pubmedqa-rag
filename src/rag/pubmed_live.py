@@ -345,6 +345,25 @@ class LivePubMedRetriever:
         self._http = None
         self._http_lock = threading.Lock()
 
+    def fetch_articles(self, pmids) -> dict[str, Article]:
+        """Load records for these PMIDs. Cached rows do not call NCBI.
+
+        Non-numeric ids are skipped. Fresh ids are requested in batches of
+        100. The caller uses this for titles after an answer is already fixed.
+        """
+        unique: list[str] = []
+        seen: set[str] = set()
+        for pmid in pmids:
+            text = str(pmid).strip()
+            if not text.isdigit() or text in seen:
+                continue
+            seen.add(text)
+            unique.append(text)
+        found: dict[str, Article] = {}
+        for start in range(0, len(unique), 100):
+            found.update(self._load_articles(tuple(unique[start : start + 100])))
+        return found
+
     def close(self) -> None:
         """Close the shared HTTP client. Safe to call more than once."""
         with self._http_lock:
