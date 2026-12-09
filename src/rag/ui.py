@@ -91,11 +91,18 @@ _LABELS = {
     "maybe": ("MAYBE", "answer-maybe", _icon_maybe()),
     "parse_fail": ("PARSE FAIL", "answer-parse-fail", _icon_fail()),
     "out_of_scope": ("OUT OF SCOPE", "answer-out-of-scope", _icon_scope()),
+    "insufficient_evidence": (
+        "INSUFFICIENT EVIDENCE",
+        "answer-insufficient",
+        _icon_scope(),
+    ),
 }
 OUT_OF_SCOPE_MESSAGE = (
     "This question doesn't match the PubMedQA corpus. "
     "Try a biomedical yes/no question."
 )
+LIVE_OUT_OF_SCOPE_MESSAGE = "No PubMed abstract matched this question."
+INSUFFICIENT_EVIDENCE_MESSAGE = "The retrieved abstracts do not answer this question."
 
 CSS = f"""
 .gradio-container {{
@@ -163,6 +170,7 @@ CSS = f"""
 .answer-maybe {{ background: #FEF3C7; color: #78350F; }}
 .answer-parse-fail {{ background: #E2E8F0; color: #0F172A; }}
 .answer-out-of-scope {{ background: #E2E8F0; color: #1E293B; }}
+.answer-insufficient {{ background: #E2E8F0; color: #1E293B; }}
 .scope-note {{
   margin: 8px 0 0;
   color: #164E63;
@@ -337,9 +345,9 @@ def answer_question(app: object, text: str | None) -> tuple[str, str, str, str, 
     raw = response.raw_response if isinstance(response.raw_response, str) else ""
     return (
         "",
-        _label_html(response.label),
+        _label_html(response.label, live=bool(response.retrieval_query)),
         _latency_html(response.latency_seconds),
-        _sources_html(response.sources),
+        _sources_html(response.sources, query=response.retrieval_query),
         raw,
     )
 
@@ -418,14 +426,17 @@ def _error_result(message: str) -> tuple[str, str, str, str, str]:
     )
 
 
-def _label_html(label: str) -> str:
+def _label_html(label: str, *, live: bool = False) -> str:
     word, css_class, icon = _LABELS.get(
         label,
         (html.escape(label), "answer-parse-fail", _icon_fail()),
     )
     note = ""
     if label == "out_of_scope":
-        note = f"<p class='scope-note'>{html.escape(OUT_OF_SCOPE_MESSAGE)}</p>"
+        message = LIVE_OUT_OF_SCOPE_MESSAGE if live else OUT_OF_SCOPE_MESSAGE
+        note = f"<p class='scope-note'>{html.escape(message)}</p>"
+    elif label == "insufficient_evidence":
+        note = f"<p class='scope-note'>{html.escape(INSUFFICIENT_EVIDENCE_MESSAGE)}</p>"
     return (
         "<div class='answer-label "
         + css_class
@@ -442,30 +453,54 @@ def _latency_html(seconds: float) -> str:
     return f"<p class='latency'>Latency: {seconds:.3f} seconds</p>"
 
 
-def _sources_html(sources: list) -> str:
-    if not sources:
+def _sources_html(sources: list, query: str | None = None) -> str:
+    if not sources and not query:
         return "<p class='empty-sources'>No cited sources.</p>"
     cards = ["<h2 class='section-title'>Cited sources</h2>"]
+    if query:
+        cards.append(f"<p class='source-meta'>PubMed query: {html.escape(query)}</p>")
+    if not sources:
+        cards.append("<p class='empty-sources'>No cited sources.</p>")
     for source in sources:
         pubid = str(source.pubid)
         safe_pubid = html.escape(pubid)
-        if _PUBMED_ID.fullmatch(pubid):
+        href = getattr(source, "url", None) or ""
+        if not href and _PUBMED_ID.fullmatch(pubid):
             href = f"https://pubmed.ncbi.nlm.nih.gov/{pubid}/"
+        if href:
             pubid_html = (
-                f"<a href='{href}' target='_blank' rel='noopener noreferrer'>"
+                f"<a href='{html.escape(href, quote=True)}' target='_blank' rel='noopener noreferrer'>"
                 f"PubMed {safe_pubid}</a>"
             )
         else:
             pubid_html = f"PubMed {safe_pubid}"
+        meta_bits = [
+            bit
+            for bit in (getattr(source, "journal", None), getattr(source, "year", None))
+            if isinstance(bit, str) and bit
+        ]
+        meta = f"<p class='source-meta'>{html.escape(' '.join(meta_bits))}</p>" if meta_bits else ""
         cards.append(
             "<article class='source-card'>"
             f"<h3>Rank {html.escape(str(source.rank))} · {pubid_html} "
-            f"<span class='score'>score {_format_score(source.score)}</span></h3>"
+            f"<span class='score'>{_score_label(source)} {_format_score(source.score)}</span></h3>"
+            f"{meta}"
             f"<p>{html.escape(source.text)}</p>"
             "</article>"
         )
     return "".join(cards)
 
 
+def _score_label(source: object) -> str:
+    """Name the number without treating every score as an inner product."""
+    kind = getattr(source, "score_kind", None)
+    if kind == "medcpt_logit":
+        return "MedCPT logit"
+    if kind == "pubmed_rank":
+        return "PubMed rank"
+    return "score"
+
+
 def _format_score(score: float) -> str:
+    """Render a score that may be an inner product, a logit, or a rank."""
     return html.escape(f"{score:.6f}".rstrip("0").rstrip("."))

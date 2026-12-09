@@ -1,0 +1,30 @@
+{"id": "user-01", "topic": "treatment", "question": "In adults who have had an ischemic stroke, does starting a statin compared with no statin reduce the risk of another stroke?"}
+{"id": "user-02", "topic": "clinical", "question": "In adults with type 2 diabetes who are overweight, does metformin compared with placebo reduce body weight?"}
+{"id": "user-03", "topic": "clinical", "question": "In adults older than 65, does vitamin D supplementation compared with placebo reduce the risk of a bone fracture?"}
+{"id": "user-04", "topic": "clinical", "question": "In adults with high blood pressure, does eating less salt lower systolic blood pressure?"}
+{"id": "user-05", "topic": "clinical", "question": "Does mammography screening reduce deaths from breast cancer in women aged 50 to 69 years?"}
+{"id": "user-06", "topic": "clinical", "question": "In adults with community-acquired pneumonia, is a 5-day antibiotic course as effective as a 10-day course?"}
+{"id": "user-07", "topic": "clinical", "question": "In adults who smoke, does quitting smoking compared with continuing to smoke reduce the risk of lung cancer?"}
+{"id": "user-08", "topic": "clinical", "question": "In women planning a pregnancy, does folic acid supplementation reduce the risk of neural tube defects?"}
+{"id": "user-09", "topic": "clinical", "question": "In adults with overweight, does regular brisk walking compared with no change in activity reduce the risk of developing type 2 diabetes?"}
+{"id": "user-10", "topic": "treatment", "question": "In adults with seasonal allergic rhinitis, does an intranasal corticosteroid compared with placebo reduce nasal symptoms?"}
+{"id": "user-11", "topic": "treatment", "question": "In adults with heart failure and a reduced ejection fraction, does an ACE inhibitor compared with placebo reduce hospital admission for heart failure?"}
+{"id": "user-12", "topic": "treatment", "question": "In adults with an acute migraine attack, does oral sumatriptan compared with placebo relieve headache pain at two hours?"}
+{"id": "user-13", "topic": "treatment", "question": "In children with acute otitis media, do antibiotics compared with watchful waiting reduce ear pain at two days?"}
+{"id": "user-14", "topic": "treatment", "question": "In adults with rheumatoid arthritis, does weekly methotrexate compared with placebo reduce swollen joint count at twelve weeks?"}
+{"id": "user-15", "topic": "treatment", "question": "In adults with a major depressive episode, does sertraline compared with placebo reduce depressive symptom scores at eight weeks?"}
+{"id": "user-16", "topic": "treatment", "question": "In adults with an acute COPD exacerbation, do oral corticosteroids compared with placebo shorten time to recovery?"}
+{"id": "user-17", "topic": "treatment", "question": "In adults with atrial fibrillation, does warfarin compared with placebo reduce the next ischemic stroke?"}
+{"id": "user-18", "topic": "prevention", "question": "In infants, does rotavirus vaccination compared with no vaccination reduce severe rotavirus gastroenteritis?"}
+{"id": "user-19", "topic": "prevention", "question": "In adults older than 65, does inactivated influenza vaccination compared with no vaccination reduce laboratory-confirmed influenza?"}
+{"id": "user-20", "topic": "prevention", "question": "In adults at high risk of HIV infection, does daily tenofovir emtricitabine compared with placebo reduce new HIV infections?"}
+{"id": "user-21", "topic": "prevention", "question": "In newborns, does a single vitamin K injection compared with no injection reduce vitamin K deficiency bleeding?"}
+{"id": "user-22", "topic": "screening", "question": "In adults aged 50 to 75 years, does yearly fecal occult blood screening compared with no screening reduce death from colorectal cancer?"}
+{"id": "user-23", "topic": "screening", "question": "In men aged 55 to 69 years, does PSA blood testing compared with no screening reduce death from prostate cancer?"}
+{"id": "user-24", "topic": "screening", "question": "In adults who currently smoke, does yearly low-dose chest CT compared with chest radiography reduce death from lung cancer?"}
+{"id": "user-25", "topic": "screening", "question": "In newborns, does screening for congenital hypothyroidism compared with no screening reduce later intellectual disability?"}
+{"id": "user-26", "topic": "risk_factor", "question": "In adults, does current cigarette smoking compared with never smoking raise the chance of lung cancer?"}
+{"id": "user-27", "topic": "risk_factor", "question": "In adults, does heavy daily alcohol intake compared with abstinence raise the chance of liver cirrhosis?"}
+{"id": "user-28", "topic": "risk_factor", "question": "In adults, does obesity compared with normal body weight raise the chance of developing type 2 diabetes?"}
+{"id": "user-29", "topic": "risk_factor", "question": "In adults, does a first-degree relative with colorectal cancer raise that person's chance of colorectal cancer?"}
+{"id": "user-30", "topic": "risk_factor", "question": "In postmenopausal women, does combined estrogen plus progestin therapy raise the chance of breast cancer?"}

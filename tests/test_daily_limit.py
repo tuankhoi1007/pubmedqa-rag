@@ -42,7 +42,11 @@ def _sdk(text="Answer: yes"):
 
 
 def _client(sdk):
-    return GeminiClient(api_key="local-test-value", sdk_client=sdk)
+    return GeminiClient(
+        api_key="local-test-value",
+        sdk_client=sdk,
+        sleep=lambda _seconds: None,
+    )
 
 
 def _freeze(moment):

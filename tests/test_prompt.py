@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from rag.prompts import PROMPT_ID, accepted_sources, load_prompt, render_prompt
+from rag.prompts import LIVE_PROMPT_ID, PROMPT_ID, accepted_sources, load_prompt, render_prompt
 
 NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "Thực_hành_clean.ipynb"
 LACE_QUESTION = (
@@ -67,6 +67,17 @@ def test_render_does_not_fill_placeholders_that_arrive_inside_the_passage():
     assert "see {question} and \\1 here" in rendered
     assert "Question: Does {context} stay?" in rendered
     assert rendered.count("Does {context} stay?") == 1
+
+
+def test_live_prompt_splits_refusal_labels_and_exp10_does_not():
+    live = load_prompt(LIVE_PROMPT_ID)
+    exp10 = load_prompt(PROMPT_ID)
+    assert LIVE_PROMPT_ID == "live_v2"
+    assert "out_of_scope" in live
+    assert "insufficient_evidence" in live
+    assert "{question}" in live and "{context}" in live
+    assert "out_of_scope" not in exp10
+    assert "insufficient_evidence" not in exp10
 
 
 def test_unknown_prompt_id_is_rejected():

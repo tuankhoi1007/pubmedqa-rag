@@ -1,20 +1,33 @@
 """Dense retrieval and exp10 generation for the PubMedQA index.
 
-``retrieve`` encodes with :func:`rag.embedding.embed_texts` and reads the
-on-disk ``IndexFlatIP`` artifact. Scores are inner products of L2-normalized
-vectors, not confidence probabilities. ``answer`` fills the exp10 prompt for
-the question it was given and calls an injected Gemini client.
+``retriever="faiss"`` is the default. ``retrieve`` encodes with
+:func:`rag.embedding.embed_texts` and reads the on-disk ``IndexFlatIP``
+artifact. Scores on that path are inner products of L2-normalized vectors,
+not confidence probabilities. ``answer`` fills the exp10 prompt for the
+question it was given and calls an injected Gemini client.
 
 ``reranker`` defaults to ``none`` and does not import a cross-encoder.
 ``medcpt`` fetches ``rerank_candidates``, reorders them, and keeps
-``top_k`` for the prompt. Evidence scores stay dense inner products.
-The out-of-scope gate uses the dense rank-1 score from before that reorder.
+``top_k`` for the prompt. On the FAISS path, evidence scores stay dense
+inner products. The out-of-scope gate uses the dense rank-1 score from
+before that reorder.
+
+``retriever="live"`` searches PubMed instead of the local index. It does
+not read the artifact and does not apply the dense score gate. Its
+evidence score is a MedCPT logit, or the 1-based PubMed rank when the
+reranker is ``none``. The live prompt is ``live_v2``. With MedCPT, no
+abstract or a top-1 logit below ``live_min_rerank_score`` (default 0)
+returns ``insufficient_evidence`` and does not call Gemini.
+``out_of_scope`` is only the model's label for a question that is not
+biomedical or clinical. ``reranker="none"`` has no logit, so that score
+floor stays off and a warning is logged.
 Not medical advice.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import time
@@ -34,13 +47,15 @@ from rag.embedding import (
 )
 from rag.gemini import (
     DEFAULT_GENERATION_MODEL,
+    GeminiRequestError,
     GenerationResult,
     gemini_client_from_environment,
 )
-from rag.prompts import PROMPT_ID, accepted_sources, render_prompt
+from rag.prompts import LIVE_PROMPT_ID, PROMPT_ID, accepted_sources, render_prompt
 
 
 DEFAULT_MIN_SCORE = 0.68
+logger = logging.getLogger("rag.engine")
 
 
 def _resolve_min_score(value: float | None) -> float:
@@ -61,6 +76,21 @@ def _resolve_min_score(value: float | None) -> float:
     return value
 
 
+def _resolve_live_min_score(value: float) -> float:
+    """Accept the live logit floor. The default 0 blocks a negative top logit."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            raise ValueError("live_min_rerank_score must be a finite number") from None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("live_min_rerank_score must be a finite number")
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("live_min_rerank_score must be a finite number")
+    return value
+
+
 @dataclass(frozen=True)
 class RAGConfig:
     """Where the index lives and how many chunks to return."""
@@ -73,6 +103,10 @@ class RAGConfig:
     min_score: float | None = None
     reranker: str = "none"
     rerank_candidates: int = 50
+    retriever: str = "faiss"
+    live_retmax: int = 20
+    live_cache_dir: Path | None = None
+    live_min_rerank_score: float = 0.0
 
     def __post_init__(self) -> None:
         artifact_dir = Path(self.artifact_dir)
@@ -99,13 +133,29 @@ class RAGConfig:
             raise ValueError("rerank_candidates must be a positive integer")
         if self.reranker != "none" and self.rerank_candidates < self.top_k:
             raise ValueError("rerank_candidates must be >= top_k")
+        if self.retriever not in ("faiss", "live"):
+            raise ValueError("retriever must be 'faiss' or 'live'")
+        if (
+            isinstance(self.live_retmax, bool)
+            or not isinstance(self.live_retmax, int)
+            or not 1 <= self.live_retmax <= 50
+        ):
+            raise ValueError("live_retmax must be an integer from 1 to 50")
+        if self.live_cache_dir is not None:
+            object.__setattr__(self, "live_cache_dir", Path(self.live_cache_dir))
+        object.__setattr__(self, "live_min_rerank_score", _resolve_live_min_score(self.live_min_rerank_score))
 
 
 @dataclass(frozen=True)
 class Evidence:
     """One retrieved chunk.
 
-    ``score`` is the index inner product. It is not a probability.
+    On the FAISS path, ``score`` is the index inner product. It is not a
+    probability. On the live path, ``score`` is the MedCPT logit when
+    ``score_kind`` is ``medcpt_logit`` (higher is better), or the 1-based
+    PubMed rank when ``score_kind`` is ``pubmed_rank`` (1 is the first hit).
+    ``year``, ``journal``, and ``url`` are set for live PubMed records and
+    stay empty for FAISS chunks.
     """
 
     rank: int
@@ -113,12 +163,16 @@ class Evidence:
     pubid: int | str
     text: str
     score: float
+    year: str = ""
+    journal: str = ""
+    url: str = ""
+    score_kind: str = ""
 
 
 class RAGEngine:
     """Retrieve PubMed passages and ask the configured generator."""
 
-    def __init__(self, config: RAGConfig, client=None, *, reranker=None) -> None:
+    def __init__(self, config: RAGConfig, client=None, *, reranker=None, retriever=None) -> None:
         if not isinstance(config, RAGConfig):
             raise TypeError("config must be a RAGConfig")
         if client is not None and not callable(getattr(client, "generate", None)):
@@ -126,6 +180,8 @@ class RAGEngine:
         self.config = config
         self._client = client
         self._injected_reranker = reranker
+        self._injected_retriever = retriever
+        self._live_retriever = None
         self._reranker_impl = None
         self._loaded = False
         self._index = None
@@ -145,6 +201,9 @@ class RAGEngine:
         that load; artifact checks still run. A second call keeps the first
         resources.
         """
+        if self.config.retriever == "live":
+            self._load_live(embedder)
+            return
         if self._loaded:
             return
         index, rows, manifest = self._read_artifact()
@@ -161,14 +220,18 @@ class RAGEngine:
     def retrieve(self, question: str) -> list[Evidence]:
         """Return the chunks that would enter the prompt, in prompt order.
 
-        With ``reranker="none"`` this is the dense top-k in index order.
-        With ``medcpt`` it is the reranked top-k. ``score`` is always the
-        dense inner product of that chunk, never a cross-encoder logit.
+        With ``retriever="faiss"`` and ``reranker="none"`` this is the dense
+        top-k in index order. With ``medcpt`` it is the reranked top-k.
+        ``score`` on that path is the dense inner product of that chunk,
+        never a cross-encoder logit. The live path returns PubMed abstracts
+        and puts a MedCPT logit, or a PubMed rank, in ``score``.
 
         Raises:
             RuntimeError: ``load_resources`` has not completed.
             ValueError: ``question`` is empty or only whitespace.
         """
+        if self.config.retriever == "live":
+            return self._retrieve_live(question)
         hits = self._dense_hits(question)
         if self.config.reranker == "none":
             return hits
@@ -206,10 +269,16 @@ class RAGEngine:
         ``min_score`` is in scope. An in-scope reranked answer still reports
         that same dense rank-1 value as ``top1_score``.
 
+        ``retriever="live"`` does not use that gate. An empty abstract list
+        is ``out_of_scope`` and does not call Gemini. A live score is not a
+        dense inner product.
+
         Raises:
             RuntimeError: ``load_resources`` has not completed.
             ValueError: ``question`` is empty or only whitespace.
         """
+        if self.config.retriever == "live":
+            return self._answer_live(question)
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         started = time.perf_counter()
@@ -351,6 +420,203 @@ class RAGEngine:
         }
         return evidence, meta
 
+    def warmup_reranker(self) -> None:
+        """Load MedCPT and score one pair so the first question skips model load.
+
+        ``reranker="none"`` does nothing. A CUDA request still fails when CUDA
+        is absent; this does not fall back to CPU.
+        """
+        if self.config.reranker != "medcpt":
+            return
+        impl = self._ensure_reranker()
+        impl.rerank("warmup", ["warmup"])
+
+    def _load_live(self, embedder) -> None:
+        if self._loaded:
+            return
+        if embedder is not None:
+            raise TypeError("live retrieval does not use an embedder")
+        retriever = self._injected_retriever
+        if retriever is None:
+            from rag.pubmed_live import LivePubMedRetriever
+
+            retriever = LivePubMedRetriever(
+                retmax=self.config.live_retmax,
+                cache_dir=self.config.live_cache_dir,
+            )
+        if not callable(getattr(retriever, "retrieve", None)):
+            raise TypeError("retriever must provide retrieve(question)")
+        self._live_retriever = retriever
+        self._loaded = True
+
+    def _retrieve_live(self, question: str) -> list[Evidence]:
+        evidence, _found = self._live_search(question)
+        if self.config.reranker == "none" or not evidence:
+            return evidence[: self.config.top_k]
+        reranked, _meta, _truncated = self._rerank_live(question, evidence)
+        return reranked
+
+    def _live_search(self, question: str):
+        if not self._loaded or self._live_retriever is None:
+            raise RuntimeError("RAGEngine.load_resources() has not been called")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a non-empty string")
+        found = self._live_retriever.retrieve(question)
+        evidence = [
+            Evidence(
+                rank=offset + 1,
+                chunk_id=offset,
+                pubid=article.pmid,
+                text=article.text,
+                score=float(offset + 1),
+                year=article.year,
+                journal=article.journal,
+                url=article.url,
+                score_kind="pubmed_rank",
+            )
+            for offset, article in enumerate(found.articles)
+        ]
+        return evidence, found
+
+    def _rerank_live(self, question: str, hits: list[Evidence]):
+        """Reorder live abstracts. ``score`` becomes the MedCPT logit."""
+        from rag.rerank import MAX_LENGTH
+
+        impl = self._ensure_reranker()
+        texts = [item.text for item in hits]
+        counter = getattr(impl, "count_truncated", None)
+        truncated = int(counter(question, texts)) if callable(counter) else 0
+        logger.info(
+            "live MedCPT truncated %s of %s passages at %s tokens",
+            truncated,
+            len(hits),
+            MAX_LENGTH,
+        )
+        result = impl.rerank(question, texts)
+        order = [int(index) for index in result["order"]]
+        if sorted(order) != list(range(len(hits))):
+            raise RuntimeError("reranker returned an invalid order")
+        scores = [float(score) for score in result["scores"]]
+        if len(scores) != len(hits):
+            raise RuntimeError("reranker returned the wrong number of scores")
+        evidence: list[Evidence] = []
+        pubmed_ranks: list[int] = []
+        for rank, index in enumerate(order[: self.config.top_k], start=1):
+            item = hits[index]
+            pubmed_ranks.append(item.rank)
+            evidence.append(
+                Evidence(
+                    rank=rank,
+                    chunk_id=item.chunk_id,
+                    pubid=item.pubid,
+                    text=item.text,
+                    score=scores[index],
+                    year=item.year,
+                    journal=item.journal,
+                    url=item.url,
+                    score_kind="medcpt_logit",
+                )
+            )
+        meta = {
+            "ms": float(result["ms"]),
+            "pubmed_ranks": pubmed_ranks,
+            "ranks": [item.rank for item in evidence],
+            "truncated_at_512": truncated,
+        }
+        return evidence, meta, truncated
+
+    def _answer_live(self, question: str) -> dict[str, object]:
+        """Answer from PubMed. An empty abstract list does not call Gemini."""
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a non-empty string")
+        started = time.perf_counter()
+        hits, found = self._live_search(question)
+        retrieval = found.meta()
+        rerank_meta = None
+        if self.config.reranker == "none" or not hits:
+            evidence = hits[: self.config.top_k]
+            retrieval["truncated_at_512"] = 0
+        else:
+            evidence, rerank_meta, truncated = self._rerank_live(question, hits)
+            retrieval["truncated_at_512"] = truncated
+        if not evidence or self._live_logit_below_floor(evidence):
+            payload = {
+                "label": "insufficient_evidence",
+                "raw_response": "",
+                "evidence": _evidence_dicts(evidence),
+                "latency_seconds": time.perf_counter() - started,
+                "rate_limit_wait_seconds": 0.0,
+                "generation_seconds": 0.0,
+                "sources": [],
+                "prompt_id": LIVE_PROMPT_ID,
+                "retrieval": retrieval,
+            }
+            if rerank_meta is not None:
+                payload["rerank"] = rerank_meta
+            return payload
+        context = build_context([(item.pubid, item.text) for item in evidence])
+        prompt = render_prompt(question, context, LIVE_PROMPT_ID)
+        client = self._client
+        if client is None:
+            client = gemini_client_from_environment()
+        call_started = time.perf_counter()
+        try:
+            generated = client.generate(prompt, self.config.generation_model)
+        except GeminiRequestError as exc:
+            exc.retrieval = retrieval
+            exc.evidence = _evidence_dicts(evidence)
+            raise
+        call_elapsed = time.perf_counter() - call_started
+        if isinstance(generated, GenerationResult):
+            raw = generated.text
+            rate_limit_wait_seconds = generated.rate_limit_wait_seconds
+            generation_seconds = generated.generation_seconds
+        else:
+            raw = generated
+            rate_limit_wait_seconds = 0.0
+            generation_seconds = call_elapsed
+        if raw is None:
+            raw = ""
+        if not isinstance(raw, str):
+            raise TypeError("generation client must return a string")
+        label = parse_label(raw)
+        if label in ("out_of_scope", "insufficient_evidence"):
+            sources: list[int] = []
+        else:
+            sources = accepted_sources(raw, len(evidence))
+        payload: dict[str, object] = {
+            "label": label,
+            "raw_response": raw,
+            "evidence": _evidence_dicts(evidence),
+            "latency_seconds": time.perf_counter() - started,
+            "rate_limit_wait_seconds": rate_limit_wait_seconds,
+            "generation_seconds": generation_seconds,
+            "sources": sources,
+            "prompt_id": LIVE_PROMPT_ID,
+            "retrieval": retrieval,
+        }
+        if rerank_meta is not None:
+            payload["rerank"] = rerank_meta
+        return payload
+
+    def _live_logit_below_floor(self, evidence: list[Evidence]) -> bool:
+        """True when MedCPT's top logit is below the live floor.
+
+        ``reranker="none"`` stores a PubMed rank, not a logit, so the floor
+        stays off and a warning is logged.
+        """
+        if self.config.reranker != "medcpt":
+            logger.warning(
+                "live score floor is off because reranker=%s has no MedCPT logit",
+                self.config.reranker,
+            )
+            return False
+        top = evidence[0]
+        if top.score_kind != "medcpt_logit":
+            logger.warning("live score floor is off because the top score is not a MedCPT logit")
+            return False
+        return float(top.score) < self.config.live_min_rerank_score
+
     def _read_artifact(self):
         import faiss
 
@@ -403,16 +669,21 @@ class RAGEngine:
 
 
 def _evidence_dicts(evidence: list[Evidence]) -> list[dict[str, object]]:
-    return [
-        {
+    rows: list[dict[str, object]] = []
+    for item in evidence:
+        row: dict[str, object] = {
             "rank": item.rank,
             "chunk_id": item.chunk_id,
             "pubid": item.pubid,
             "text": item.text,
             "score": item.score,
         }
-        for item in evidence
-    ]
+        for key in ("year", "journal", "url", "score_kind"):
+            value = getattr(item, key, "")
+            if value:
+                row[key] = value
+        rows.append(row)
+    return rows
 
 
 def _require_text(value, label: str) -> str:

@@ -7,6 +7,7 @@ from rag.gemini import (
     MIN_START_INTERVAL_SECONDS,
     QUOTA_MAX_REQUESTS,
     QUOTA_WINDOW_SECONDS,
+    SERVING_MAX_ATTEMPTS,
     SERVING_TIMEOUT_MS,
     GeminiClient,
     GeminiRateLimiter,
@@ -88,19 +89,21 @@ def test_elapsed_interval_does_not_add_another_sleep(fake_gemini_clock):
 
 
 def test_failed_call_still_consumes_a_slot(fake_gemini_clock):
+    failing_sdk = _sdk(TimeoutError("deadline exceeded"))
     failing = GeminiClient(
         api_key="local-test-value",
-        sdk_client=_sdk(TimeoutError("deadline exceeded")),
+        sdk_client=failing_sdk,
+        sleep=fake_gemini_clock.sleep,
     )
-    with pytest.raises(GeminiRequestError):
+    with pytest.raises(GeminiRequestError) as caught:
         failing.generate("prompt", "gemini-3.5-flash-lite")
-    assert fake_gemini_clock.sleeps == []
+    assert caught.value.attempts == SERVING_MAX_ATTEMPTS
+    assert failing_sdk.models.calls == SERVING_MAX_ATTEMPTS
 
     follower = GeminiClient(api_key="local-test-value", sdk_client=_sdk())
     result = follower.generate("prompt", "gemini-3.5-flash-lite")
 
     assert result.rate_limit_wait_seconds == pytest.approx(MIN_START_INTERVAL_SECONDS)
-    assert fake_gemini_clock.sleeps == pytest.approx([MIN_START_INTERVAL_SECONDS])
 
 
 def test_threads_cannot_take_the_same_slot(fake_gemini_clock):
