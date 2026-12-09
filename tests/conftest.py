@@ -1,10 +1,13 @@
 import threading
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from rag.gemini import shared_daily_limit, shared_gemini_limiter
+from rag.gemini import shared_daily_limit, shared_gemini_limiter, shared_llm_cap
+
+SAIGON = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
 class FakeClock:
@@ -49,9 +52,17 @@ def _utc_now() -> datetime:
 @pytest.fixture(autouse=True)
 def reset_daily_limit(monkeypatch):
     monkeypatch.delenv("RAG_DAILY_LIMIT", raising=False)
+    monkeypatch.delenv("RAG_DAILY_LLM_CAP", raising=False)
+    # The suite calls /ask from one address more than ten times.
+    monkeypatch.setenv("RAG_IP_HOURLY_CAP", "off")
     limiter = shared_daily_limit()
     limiter.bind_clock(_utc_now)
     limiter.reset()
+    cap = shared_llm_cap()
+    cap.bind_clock(lambda: datetime.now(SAIGON))
+    cap.reset()
     yield
     limiter.bind_clock(_utc_now)
     limiter.reset()
+    cap.bind_clock(lambda: datetime.now(SAIGON))
+    cap.reset()

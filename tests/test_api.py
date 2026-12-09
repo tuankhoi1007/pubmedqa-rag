@@ -142,6 +142,8 @@ def test_health_ok_does_not_call_answer_and_load_happens_once():
         "generation_model": "gemini-3.5-flash-lite",
         "top_k": 10,
         "device": "cuda",
+        "retriever": None,
+        "reranker": None,
     }
     assert first.status_code == 200
     body = first.json()
@@ -553,3 +555,81 @@ def test_faiss_response_omits_live_fields_and_live_score_may_be_negative():
     assert dumped["sources"][0]["score_kind"] == "medcpt_logit"
     assert dumped["evidence"][0]["journal"] == "Heart"
     assert dumped["sources"][0]["url"] == "https://pubmed.ncbi.nlm.nih.gov/21645374/"
+
+
+def test_health_reports_live_mode_without_calling_the_model():
+    engine = FakeEngine()
+    engine.config = type(
+        "LiveConfig",
+        (),
+        {
+            "generation_model": "gemini-3.5-flash-lite",
+            "top_k": 10,
+            "device": "cpu",
+            "retriever": "live",
+            "reranker": "medcpt",
+        },
+    )()
+    engine._index = None
+    engine._manifest = None
+    engine.warmup_reranker = lambda: None
+    engine._client.generate = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        AssertionError("gemini")
+    )
+    with TestClient(_app(engine)) as client:
+        health = client.get("/health")
+        assert engine.questions == []
+    assert health.status_code == 200
+    body = health.json()
+    assert body["status"] == "ok"
+    assert body["retriever"] == "live"
+    assert body["reranker"] == "medcpt"
+    assert body["index_loaded"] is True
+    assert body["num_vectors"] is None
+    assert body["embedding_model"] is None
+
+
+def test_ip_limit_uses_the_rightmost_forwarded_address(monkeypatch):
+    monkeypatch.setenv("RAG_IP_HOURLY_CAP", "2")
+    engine = FakeEngine()
+    forwarded = {"X-Forwarded-For": "1.1.1.1, 203.0.113.8"}
+    with TestClient(_app(engine)) as client:
+        first = client.post("/ask", json={"question": QUESTION}, headers=forwarded)
+        second = client.post("/ask", json={"question": QUESTION}, headers=forwarded)
+        third = client.post(
+            "/ask",
+            json={"question": QUESTION},
+            headers={"X-Forwarded-For": "9.9.9.9, 203.0.113.8"},
+        )
+        other = client.post(
+            "/ask",
+            json={"question": QUESTION},
+            headers={"X-Forwarded-For": "203.0.113.8, 198.51.100.7"},
+        )
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 429
+    assert third.json()["error"] == "ip_limit"
+    assert "hour" in third.json()["detail"]
+    assert other.status_code == 200
+    assert engine.questions == [QUESTION, QUESTION, QUESTION]
+
+
+def test_live_timings_and_title_are_on_the_response():
+    payload = _payload()
+    payload["retrieval"] = {
+        "query": "aspirin AND trial",
+        "esearch_seconds": 0.4,
+        "efetch_seconds": 0.8,
+    }
+    payload["rerank"] = {"ms": 2000.0}
+    payload["evidence"][0]["title"] = "Aspirin trial"
+    engine = FakeEngine(payload=payload)
+    with TestClient(_app(engine)) as client:
+        response = client.post("/ask", json={"question": QUESTION})
+    body = response.json()
+    assert response.status_code == 200
+    assert body["esearch_seconds"] == 0.4
+    assert body["efetch_seconds"] == 0.8
+    assert body["rerank_seconds"] == 2.0
+    assert body["sources"][0]["title"] == "Aspirin trial"

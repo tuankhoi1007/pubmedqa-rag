@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from rag.engine import RAGConfig, RAGEngine, Evidence
+from rag.gemini import shared_llm_cap
 from rag.pubmed_live import EutilsRateLimiter, LivePubMedRetriever
 from rag.rerank import MAX_LENGTH, MedCPTReranker, rerank_indices
 
@@ -214,6 +215,7 @@ def test_live_with_no_abstracts_is_insufficient_evidence_and_skips_gemini(tmp_pa
     assert result["retrieval"]["query"] == "capital AND france"
     assert result["retrieval"]["fallback_query"] == "capital OR france"
     assert "top1_score" not in result
+    assert shared_llm_cap().count() == 0
 
 
 def _abstract_handler():

@@ -32,6 +32,13 @@ value leaves the gate open. A live answer that never calls Gemini does not
 count. The gate resets when the UTC date changes and when the process
 restarts. A retry that cannot reserve the daily gate stops and raises the
 upstream request error instead of hiding it.
+
+``RAG_DAILY_LLM_CAP`` is the demo cost backstop. It counts one call per
+``generate()`` for the Asia/Ho_Chi_Minh day, so retries of that call do not
+count again. A missing or blank value means 200. ``off`` leaves the gate
+open. The count is in memory and a process restart clears it. A retrieval
+floor that returns before ``generate()`` does not count. Over the cap the
+call raises ``LlmDailyCapError`` and the SDK is not called.
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Literal
 
 SERVING_TIMEOUT_MS = 30_000
@@ -460,6 +468,97 @@ def shared_daily_limit() -> DailyCallLimit:
     return _SHARED_DAILY
 
 
+SAIGON = ZoneInfo("Asia/Ho_Chi_Minh")
+DEFAULT_LLM_CAP = 200
+LLM_CAP_DETAIL = "demo đã hết lượt hôm nay"
+
+
+class LlmDailyCapError(Exception):
+    """The demo's Saigon-day Gemini cap is full. The SDK was not called."""
+
+    def __init__(self) -> None:
+        super().__init__(LLM_CAP_DETAIL)
+
+
+def _as_saigon(now: datetime) -> datetime:
+    if now.tzinfo is None or now.tzinfo.utcoffset(now) is None:
+        return now.replace(tzinfo=SAIGON)
+    return now.astimezone(SAIGON)
+
+
+def configured_llm_cap(env: Mapping[str, str] | None = None) -> int | None:
+    """Return the demo cap. Missing and blank mean 200. ``off`` disables it.
+
+    The raw value is never included in the error. This cap is the cost
+    backstop for a public demo. The per-address hourly limit is only a
+    throttle.
+    """
+    source = os.environ if env is None else env
+    if "RAG_DAILY_LLM_CAP" not in source:
+        return DEFAULT_LLM_CAP
+    raw = source.get("RAG_DAILY_LLM_CAP")
+    if not isinstance(raw, str):
+        raise DailyLimitConfigError("RAG_DAILY_LLM_CAP must be a positive integer or off")
+    text = raw.strip()
+    if not text:
+        return DEFAULT_LLM_CAP
+    if text.lower() == "off":
+        return None
+    if not text.isdigit() or int(text) < 1:
+        raise DailyLimitConfigError("RAG_DAILY_LLM_CAP must be a positive integer or off")
+    return int(text)
+
+
+class LlmDailyCap:
+    """Count one Gemini call per question for the Asia/Ho_Chi_Minh day.
+
+    The counter lives in this process. A restart clears it. ``reserve`` runs
+    once per ``generate()``, before the SDK, so a retry does not take another
+    slot and a rejected call does not reach Gemini.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = 0
+        self._day = None
+        self._now: Callable[[], datetime] = lambda: datetime.now(SAIGON)
+
+    def bind_clock(self, now: Callable[[], datetime]) -> None:
+        with self._lock:
+            self._now = now
+
+    def reset(self) -> None:
+        with self._lock:
+            self._count = 0
+            self._day = None
+
+    def count(self) -> int:
+        with self._lock:
+            return self._count
+
+    def reserve(self, limit: int | None) -> None:
+        """Take one call, or raise :class:`LlmDailyCapError` before the SDK."""
+        if limit is None:
+            return
+        with self._lock:
+            now = _as_saigon(self._now())
+            day = now.date()
+            if self._day != day:
+                self._day = day
+                self._count = 0
+            if self._count >= limit:
+                raise LlmDailyCapError()
+            self._count += 1
+
+
+_SHARED_LLM_CAP = LlmDailyCap()
+
+
+def shared_llm_cap() -> LlmDailyCap:
+    """The one demo cap for this process. This is the cost backstop."""
+    return _SHARED_LLM_CAP
+
+
 def require_api_key(env: Mapping[str, str]) -> str:
     """Read ``GEMINI_API_KEY`` from the supplied mapping. Do not log the value."""
     value = env.get("GEMINI_API_KEY", "")
@@ -499,17 +598,23 @@ class GeminiClient:
     ) -> GenerationResult:
         """Send the prompt. Retry a timeout or HTTP 429, 500, or 503.
 
-        The daily gate runs first on every attempt. A rejection on the first
-        attempt does not take a limiter slot. A rejection on a later attempt
-        stops the retry and raises the upstream error. The shared limiter is
-        acquired immediately before each SDK call. The scheduling lock is not
-        held while the SDK runs. No generation config is sent.
+        The Saigon-day cap is reserved once, before any retry and before the
+        SDK. It is the demo cost backstop. The UTC daily gate then runs on
+        every attempt. A rejection on the first attempt does not take a
+        limiter slot. A rejection on a later attempt stops the retry and
+        raises the upstream error. The shared limiter is acquired immediately
+        before each SDK call. The scheduling lock is not held while the SDK
+        runs. No generation config is sent.
         """
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a non-empty string")
         allowed = SERVING_MAX_ATTEMPTS if max_attempts is None else max_attempts
         if isinstance(allowed, bool) or not isinstance(allowed, int) or allowed < 1:
             raise ValueError("max_attempts must be a positive integer")
+        # One slot for this question. Retries stay inside the call. A floor
+        # that never reaches generate() does not get here. This cap, not the
+        # per-address hourly limit, is the cost backstop.
+        shared_llm_cap().reserve(configured_llm_cap())
         limiter = shared_gemini_limiter()
         rate_wait = 0.0
         started: float | None = None

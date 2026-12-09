@@ -7,18 +7,14 @@ __pycache__/
 !.env.example
 *.npy
 *.faiss
-results/*.jsonl
+results/*
 !results/.gitkeep
+!results/scope/
+!results/scope/**
 .ipynb_checkpoints/
 .DS_Store
 dist/
 *.egg-info/
 artifacts/
-
-!results/scope/
-!results/scope/*.json
-!results/scope/README.md
-results/*.run.log
-results/*.run.err
 docs/H1-false-negative-review.vi.md
 docs/Hieu gi ghi do.docx

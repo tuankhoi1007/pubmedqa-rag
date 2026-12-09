@@ -25,7 +25,11 @@ EXAMPLE_QUESTIONS = (
     "Do mitochondria play a role in remodelling lace plant leaves during programmed cell death?",
     "Landolt C and snellen e acuity: differences in strabismus amblyopia?",
     "Syncope during bathing in infants, a pediatric form of water-induced urticaria?",
+    "What is the capital of France?",
 )
+GITHUB_URL = "https://github.com/tuankhoi1007/pubmedqa-rag"
+DISCLAIMER = "Research demo, not medical advice."
+QUEUE_FULL_MESSAGE = "server busy, try again"
 _SERVICE_MESSAGES = {
     "not_ready": "The system is still starting. Please wait a moment and try again.",
     "queue_full": "The server is busy. Please try again in a few seconds.",
@@ -34,6 +38,10 @@ _SERVICE_MESSAGES = {
     "daily_limit": (
         "The daily question limit has been reached. "
         "Please try again after 00:00 UTC (07:00 Vietnam time)."
+    ),
+    "daily_llm_cap": "demo đã hết lượt hôm nay",
+    "ip_limit": (
+        "This address has used its questions for this hour. Please try again later."
     ),
     "timeout": "The model took too long to respond. Please try again.",
     "upstream": "The answering service failed. Please try again.",
@@ -101,7 +109,9 @@ OUT_OF_SCOPE_MESSAGE = (
     "This question doesn't match the PubMedQA corpus. "
     "Try a biomedical yes/no question."
 )
-LIVE_OUT_OF_SCOPE_MESSAGE = "No PubMed abstract matched this question."
+LIVE_OUT_OF_SCOPE_MESSAGE = (
+    "This question is outside biomedical research, so there is no PubMed answer."
+)
 INSUFFICIENT_EVIDENCE_MESSAGE = "The retrieved abstracts do not answer this question."
 
 CSS = f"""
@@ -143,6 +153,23 @@ CSS = f"""
   border-left: 4px solid #0891B2;
   background: #FFFFFF;
   color: #164E63;
+}}
+.repo-link {{
+  margin: 8px 0 0;
+}}
+.repo-link a {{
+  color: #155E75;
+  font-weight: 600;
+}}
+.explanation {{
+  margin: 8px 0 12px;
+  color: #164E63;
+  font-size: 1.05rem;
+  line-height: 1.5;
+}}
+.source-title {{
+  margin: 0 0 8px;
+  font-weight: 600;
 }}
 .section-title {{
   margin: 8px 0;
@@ -326,7 +353,7 @@ def build_theme() -> gr.themes.Base:
     )
 
 
-def answer_question(app: object, text: str | None) -> tuple[str, str, str, str, str]:
+def answer_question(app: object, text: str | None, request=None) -> tuple[str, str, str, str, str, str]:
     """Validate, then ask. Errors become a notice and never leave this function."""
     from pydantic import ValidationError
 
@@ -337,24 +364,44 @@ def answer_question(app: object, text: str | None) -> tuple[str, str, str, str, 
     except ValidationError:
         return _error_result(VALIDATION_MESSAGE)
     try:
-        response = ask_service(app.state, parsed.question, True)
+        response = ask_service(
+            app.state,
+            parsed.question,
+            True,
+            client_ip=_request_ip(request),
+        )
     except AskServiceError as exc:
         return _error_result(_SERVICE_MESSAGES.get(exc.code, _GENERIC_MESSAGE))
     except Exception:
         return _error_result(_SERVICE_MESSAGES["internal"])
     raw = response.raw_response if isinstance(response.raw_response, str) else ""
+    live = response.prompt_id == "live_v2" or bool(response.retrieval_query)
     return (
         "",
-        _label_html(response.label, live=bool(response.retrieval_query)),
-        _latency_html(response.latency_seconds),
+        _label_html(response.label, live=live),
+        _explanation_html(raw),
+        _latency_html(response),
         _sources_html(response.sources, query=response.retrieval_query),
         raw,
     )
 
 
+def _request_ip(request) -> str | None:
+    """Rightmost forwarded hop when Gradio passed the visitor request."""
+    if request is None:
+        return None
+    from rag.api import client_ip
+
+    headers = getattr(request, "headers", None)
+    client = getattr(request, "client", None)
+    peer = getattr(client, "host", None) if client is not None else None
+    return client_ip(headers, peer)
+
+
 def build_ui(app: FastAPI) -> gr.Blocks:
-    """Build the page. The ask event runs one call at a time."""
+    """Build the page. Two asks run at a time; twenty may wait."""
     theme = build_theme()
+    live = _retriever_name(app) == "live"
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",
@@ -369,19 +416,11 @@ def build_ui(app: FastAPI) -> gr.Blocks:
             fill_width=False,
         )
     with demo:
-        gr.HTML(
-            "<header class='page-header'>"
-            "<p class='eyebrow'>PubMedQA research demo</p>"
-            "<h1>Biomedical yes/no answers</h1>"
-            "<p class='lede'>This system answers yes, no, or maybe for biomedical "
-            "questions using 1,000 PubMedQA abstracts (pqa_labeled).</p>"
-            "<p class='disclaimer'>Not medical advice. Please ask a yes/no question.</p>"
-            "</header>"
-        )
+        gr.HTML(_header_html(live))
         question = gr.Textbox(
             label="Question",
             lines=4,
-            placeholder="Ask a yes/no question",
+            placeholder="Ask a yes/no question in English",
         )
         ask = gr.Button("Ask", variant="primary")
         with gr.Row(elem_classes=["example-row"]):
@@ -389,24 +428,73 @@ def build_ui(app: FastAPI) -> gr.Blocks:
                 gr.Button(example, size="sm", elem_classes=["example-button"]).click(
                     _keep(example),
                     outputs=question,
-                    concurrency_limit=1,
                 )
         notice = gr.HTML()
         label = gr.HTML()
+        explanation = gr.HTML()
         latency = gr.HTML()
         sources = gr.HTML()
         with gr.Accordion("Debug", open=False):
             raw = gr.Textbox(label="raw_response", lines=8, interactive=False)
+
+        def _on_ask(text, request: gr.Request):
+            return answer_question(app, text, request)
+
         ask.click(
-            lambda text: answer_question(app, text),
+            _on_ask,
             inputs=question,
-            outputs=[notice, label, latency, sources, raw],
-            concurrency_limit=1,
+            outputs=[notice, label, explanation, latency, sources, raw],
+            concurrency_limit=2,
         )
     demo.pubmed_theme = theme
     demo.pubmed_css = CSS
-    demo.queue(default_concurrency_limit=1)
+    # MedCPT on 2 vCPU: two questions at a time, twenty waiting.
+    demo.queue(default_concurrency_limit=2, max_size=20)
+    _install_queue_full_message(demo)
     return demo
+
+
+def _install_queue_full_message(demo: gr.Blocks) -> None:
+    """Replace Gradio's queue-full text. The queue itself stays at max_size."""
+    queue = demo._queue
+    original = queue.push
+
+    async def push(body, request, username):
+        if queue.max_size is not None and len(queue) >= queue.max_size:
+            return False, QUEUE_FULL_MESSAGE, "queue_full"
+        return await original(body, request, username)
+
+    queue.push = push
+
+
+def _retriever_name(app: object) -> str:
+    engine = getattr(getattr(app, "state", None), "engine", None)
+    config = getattr(engine, "config", None)
+    name = getattr(config, "retriever", None)
+    return name if isinstance(name, str) else "faiss"
+
+
+def _header_html(live: bool) -> str:
+    if live:
+        lede = (
+            "Each question is searched on PubMed. MedCPT reranks the abstracts, "
+            "and the model answers yes, no, or maybe from those abstracts."
+        )
+    else:
+        lede = (
+            "This system answers yes, no, or maybe for biomedical "
+            "questions using 1,000 PubMedQA abstracts (pqa_labeled)."
+        )
+    return (
+        "<header class='page-header'>"
+        "<p class='eyebrow'>PubMedQA research demo</p>"
+        "<h1>Biomedical yes/no answers</h1>"
+        f"<p class='lede'>{lede}</p>"
+        f"<p class='disclaimer'>{html.escape(DISCLAIMER)}</p>"
+        f"<p class='repo-link'><a href='{html.escape(GITHUB_URL, quote=True)}'>"
+        "GitHub repository</a></p>"
+        "</header>"
+    )
 
 
 def _keep(text: str):
@@ -416,9 +504,10 @@ def _keep(text: str):
     return fill
 
 
-def _error_result(message: str) -> tuple[str, str, str, str, str]:
+def _error_result(message: str) -> tuple[str, str, str, str, str, str]:
     return (
         f"<div class='notice-error' role='alert'>{html.escape(message)}</div>",
+        "",
         "",
         "",
         "",
@@ -449,8 +538,37 @@ def _label_html(label: str, *, live: bool = False) -> str:
     )
 
 
-def _latency_html(seconds: float) -> str:
-    return f"<p class='latency'>Latency: {seconds:.3f} seconds</p>"
+def _explanation_html(raw: str) -> str:
+    """The conclusion sentence, without the Answer or Sources lines."""
+    lines: list[str] = []
+    for line in raw.splitlines():
+        if re.match(r"(?i)\s*answer\s*:", line) or re.match(r"(?i)\s*sources\s*:", line):
+            break
+        lines.append(line)
+    body = "\n".join(lines).strip()
+    body = re.sub(r"(?i)^conclusion\s*:\s*", "", body).strip()
+    if not body:
+        return ""
+    return f"<p class='explanation'>{html.escape(body)}</p>"
+
+
+def _latency_html(response) -> str:
+    lines = [f"<p class='latency'>Latency: {response.latency_seconds:.3f} seconds</p>"]
+    steps: list[str] = []
+    search: list[str] = []
+    if response.esearch_seconds is not None:
+        search.append(f"esearch {response.esearch_seconds:.3f} s")
+    if response.efetch_seconds is not None:
+        search.append(f"efetch {response.efetch_seconds:.3f} s")
+    if search:
+        steps.append("PubMed search: " + ", ".join(search))
+    if response.rerank_seconds is not None:
+        steps.append(f"MedCPT: {response.rerank_seconds:.3f} seconds")
+    if response.generation_seconds:
+        steps.append(f"Gemini: {response.generation_seconds:.3f} seconds")
+    if steps:
+        lines.append(f"<p class='latency'>{html.escape(' · '.join(steps))}</p>")
+    return "".join(lines)
 
 
 def _sources_html(sources: list, query: str | None = None) -> str:
@@ -480,10 +598,15 @@ def _sources_html(sources: list, query: str | None = None) -> str:
             if isinstance(bit, str) and bit
         ]
         meta = f"<p class='source-meta'>{html.escape(' '.join(meta_bits))}</p>" if meta_bits else ""
+        title = getattr(source, "title", None)
+        title_html = ""
+        if isinstance(title, str) and title.strip():
+            title_html = f"<p class='source-title'>{html.escape(title.strip())}</p>"
         cards.append(
             "<article class='source-card'>"
             f"<h3>Rank {html.escape(str(source.rank))} · {pubid_html} "
             f"<span class='score'>{_score_label(source)} {_format_score(source.score)}</span></h3>"
+            f"{title_html}"
             f"{meta}"
             f"<p>{html.escape(source.text)}</p>"
             "</article>"
