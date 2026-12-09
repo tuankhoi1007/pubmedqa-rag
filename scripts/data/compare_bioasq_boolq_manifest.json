@@ -1,0 +1,24 @@
+{
+  "seed": 20261210,
+  "pubmedqa_revision": "9001f2853fb87cab8d220904e0de81ac6973b318",
+  "near_ratio": 0.9,
+  "near_jaccard": 0.8,
+  "min_tokens": 6,
+  "bioasq_n": 100,
+  "bioasq_yes": 70,
+  "bioasq_no": 30,
+  "always_yes": 0.7,
+  "exact_overlap_removed": 0,
+  "near_overlap_removed": 0,
+  "boolq_validation_n": 3270,
+  "boolq_drawn": 50,
+  "boolq_excluded": [
+    677,
+    1016,
+    1481,
+    2276
+  ],
+  "boolq_kept": 46,
+  "bioasq_id_sha256": "f76f23e77269670661dfb444e318276f38ae127be224066b1694d4266fb05ab8",
+  "boolq_index_sha256": "e5d67d819f058c772bdf93ee26a87a719ebf63fb608d958c2466efba3e0f69df"
+}
