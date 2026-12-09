@@ -22,6 +22,14 @@ process until 00:00 UTC. That gate
 sits in front of the 15-request limiter and does not take one of its slots.
 An ``out_of_scope`` answer does not use it. Unset or blank disables the cap.
 
+``RAG_DAILY_LLM_CAP`` is the demo cost backstop. Missing or blank means 200
+Gemini calls per Asia/Ho_Chi_Minh day, counted once per ``generate()``.
+``off`` disables it. The count is in memory and a restart clears it. A
+question the score floor stops does not count. ``RAG_IP_HOURLY_CAP`` defaults
+to 10 questions an hour for the rightmost ``X-Forwarded-For`` hop and is also
+in memory. ``GET /`` redirects to ``/ui`` so a Space that opens at the root
+shows the page. ``/ask`` and ``/health`` stay on this app.
+
 ``GET /health`` does not call Gemini and does not report quota. ``POST /ask``
 is a sync endpoint so FastAPI runs ``answer()`` in its threadpool. At most
 ``RAG_MAX_PENDING`` calls (default 4) may be waiting or running; the next one
@@ -41,6 +49,7 @@ import re
 import threading
 import time
 import traceback
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -55,7 +64,9 @@ from rag.engine import RAGConfig, RAGEngine
 from rag.gemini import (
     DailyLimitError,
     GeminiRequestError,
+    LlmDailyCapError,
     configured_daily_limit,
+    configured_llm_cap,
     gemini_client_from_environment,
 )
 
@@ -70,6 +81,12 @@ DAILY_LIMIT_DETAIL = (
     "The daily question limit has been reached. "
     "Please try again after 00:00 UTC (07:00 Vietnam time)."
 )
+LLM_CAP_DETAIL = "demo đã hết lượt hôm nay"
+IP_LIMIT_DETAIL = (
+    "This address has used its questions for this hour. Please try again later."
+)
+DEFAULT_IP_HOURLY_CAP = 10
+IP_WINDOW_SECONDS = 3600.0
 logger = logging.getLogger("rag.api")
 _dotenv_loaded = False
 
@@ -116,6 +133,98 @@ def _install_log_filter() -> None:
     logger.addFilter(_RedactSecrets())
     if logger.level == logging.NOTSET:
         logger.setLevel(logging.INFO)
+
+
+class IpLimitError(Exception):
+    """This address is over its hourly demo throttle."""
+
+
+def configured_ip_hourly_cap(env: dict | None = None) -> int | None:
+    """Questions per hour for one address. Blank means 10. ``off`` disables it."""
+    source = os.environ if env is None else env
+    raw = source.get("RAG_IP_HOURLY_CAP")
+    if raw is None:
+        return DEFAULT_IP_HOURLY_CAP
+    if not isinstance(raw, str):
+        raise ValueError("RAG_IP_HOURLY_CAP must be a positive integer or off")
+    text = raw.strip()
+    if not text:
+        return DEFAULT_IP_HOURLY_CAP
+    if text.lower() == "off":
+        return None
+    if not text.isdigit() or int(text) < 1:
+        raise ValueError("RAG_IP_HOURLY_CAP must be a positive integer or off")
+    return int(text)
+
+
+def _header(headers, name: str) -> str | None:
+    """Read one header. A plain dict is matched without case sensitivity."""
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return None
+    value = getter(name)
+    if value is None:
+        value = getter(name.lower())
+    if not isinstance(value, str) and hasattr(headers, "items"):
+        for key, item in headers.items():
+            if str(key).lower() == name.lower() and isinstance(item, str):
+                return item
+        return None
+    return value if isinstance(value, str) else None
+
+
+def client_ip(headers, peer: str | None) -> str:
+    """Identity for the hourly throttle: the rightmost X-Forwarded-For hop.
+
+    Hugging Face's proxy appends the address it actually saw. The leftmost
+    entry is chosen by the client, so it is not an identity. This throttle
+    is not the cost control. ``RAG_DAILY_LLM_CAP`` is the cost backstop: it
+    counts Gemini calls and does not count a question the score floor stops.
+    """
+    raw = _header(headers, "x-forwarded-for")
+    if isinstance(raw, str):
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if parts:
+            return parts[-1]
+    if isinstance(peer, str) and peer.strip():
+        return peer.strip()
+    return "unknown"
+
+
+class IpHourlyLimit:
+    """In-memory sliding window of questions per address.
+
+    A process restart clears the window. A question stopped by the score
+    floor still counts, because it used PubMed and MedCPT. It does not count
+    toward ``RAG_DAILY_LLM_CAP``. That daily cap is the cost backstop.
+    """
+
+    def __init__(self, limit: int | None) -> None:
+        self.limit = limit
+        self._now = time.monotonic
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+
+    def bind_clock(self, now) -> None:
+        with self._lock:
+            self._now = now
+
+    def reserve(self, ip: str) -> None:
+        if self.limit is None:
+            return
+        if not isinstance(ip, str) or not ip.strip():
+            ip = "unknown"
+        now = float(self._now())
+        with self._lock:
+            hits = self._hits.setdefault(ip, deque())
+            cutoff = now - IP_WINDOW_SECONDS
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+            if len(hits) >= self.limit:
+                raise IpLimitError(IP_LIMIT_DETAIL)
+            hits.append(now)
 
 
 class Admission:
@@ -222,6 +331,7 @@ class SourceModel(BaseModel):
     journal: str | None = None
     url: str | None = None
     score_kind: str | None = None
+    title: str | None = None
 
     @field_validator("pubid", mode="before")
     @classmethod
@@ -249,6 +359,9 @@ class AskResponse(BaseModel):
     latency_seconds: float
     rate_limit_wait_seconds: float
     generation_seconds: float
+    esearch_seconds: float | None = None
+    efetch_seconds: float | None = None
+    rerank_seconds: float | None = None
     top1_score: float | None = None
     raw_response: str | None = None
     evidence: list[PassageModel] | None = None
@@ -265,6 +378,8 @@ class HealthResponse(BaseModel):
     generation_model: str | None
     top_k: int | None
     device: str | None
+    retriever: str | None = None
+    reranker: str | None = None
 
 
 class _EnvironmentGemini:
@@ -325,6 +440,7 @@ def create_app(
     app.state.engine = engine
     app.state.ready = False
     app.state.admission = Admission(limit)
+    app.state.ip_limit = IpHourlyLimit(configured_ip_hourly_cap())
 
     @app.get(
         "/health",
@@ -347,9 +463,15 @@ def create_app(
         response_model_exclude_none=True,
         summary="Answer one question",
     )
-    def ask(body: AskRequest, debug: bool = False):
+    def ask(body: AskRequest, request: Request, debug: bool = False):
+        peer = request.client.host if request.client is not None else None
         try:
-            return ask_service(app.state, body.question, debug)
+            return ask_service(
+                app.state,
+                body.question,
+                debug,
+                client_ip=client_ip(request.headers, peer),
+            )
         except AskServiceError as exc:
             return _error(
                 exc.status_code,
@@ -368,6 +490,7 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     def home():
+        # A Space opens at /. The UI is the next page. /ask and /health stay on this app.
         return RedirectResponse(url="/ui" if gr is not None else "/docs", status_code=307)
 
     if gr is not None and build_ui is not None:
@@ -404,6 +527,7 @@ async def _lifespan(app: FastAPI):
     # A bad cap must stop startup. Swallowing it would leave /health at
     # not_ready with no explanation.
     configured_daily_limit()
+    configured_llm_cap()
     engine = app.state.engine
     try:
         try:
@@ -518,6 +642,12 @@ def _health(engine: object, ready: bool) -> HealthResponse:
         top_k = None
     if not isinstance(device, str):
         device = None
+    retriever = getattr(config, "retriever", None)
+    reranker = getattr(config, "reranker", None)
+    if not isinstance(retriever, str):
+        retriever = None
+    if not isinstance(reranker, str):
+        reranker = None
     return HealthResponse(
         status="ok" if loaded else "not_ready",
         index_loaded=loaded,
@@ -526,6 +656,8 @@ def _health(engine: object, ready: bool) -> HealthResponse:
         generation_model=generation_model,
         top_k=top_k,
         device=device,
+        retriever=retriever,
+        reranker=reranker,
     )
 
 
@@ -555,6 +687,15 @@ def _response_from_payload(payload: dict, debug: bool) -> AskResponse:
         query = retrieval.get("query")
         if isinstance(query, str) and query:
             body["retrieval_query"] = query
+        for key in ("esearch_seconds", "efetch_seconds"):
+            value = retrieval.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                body[key] = float(value)
+    rerank = payload.get("rerank")
+    if isinstance(rerank, dict):
+        elapsed_ms = rerank.get("ms")
+        if isinstance(elapsed_ms, (int, float)) and not isinstance(elapsed_ms, bool):
+            body["rerank_seconds"] = float(elapsed_ms) / 1000.0
     if debug:
         body["raw_response"] = payload["raw_response"]
         body["evidence"] = [_passage(row, shorten=False) for row in evidence]
@@ -577,7 +718,7 @@ def _passage(row: dict, *, shorten: bool, pubid_as_str: bool = False) -> dict[st
         "score": row["score"],
         "text": text,
     }
-    for key in ("year", "journal", "url", "score_kind"):
+    for key in ("year", "journal", "url", "score_kind", "title"):
         value = row.get(key)
         if isinstance(value, str) and value:
             body[key] = value
@@ -644,7 +785,12 @@ async def _read_mounted_page(mounted, request: Request) -> tuple[int, bytes]:
     return status_code, b"".join(chunks)
 
 
-def ask_service(app_state: object, question: str, debug: bool) -> AskResponse:
+def ask_service(
+    app_state: object,
+    question: str,
+    debug: bool,
+    client_ip: str | None = None,
+) -> AskResponse:
     """Run one question through the shared admission limit and the engine.
 
     ``POST /ask`` and the Gradio handler both use this function. Success returns
@@ -665,6 +811,18 @@ def ask_service(app_state: object, question: str, debug: bool) -> AskResponse:
             retry_after=RETRY_AFTER_SECONDS,
         )
     try:
+        # Address throttle for a question this process will run. The Gemini
+        # cap inside generate() is the cost backstop and does not count a
+        # floor rejection. This hourly counter does, because PubMed and
+        # MedCPT still ran.
+        if client_ip is not None:
+            ip_limit = getattr(app_state, "ip_limit", None)
+            if ip_limit is not None:
+                try:
+                    ip_limit.reserve(client_ip)
+                except IpLimitError:
+                    _log_error(429, "ip_limit", started)
+                    raise AskServiceError(429, "ip_limit", IP_LIMIT_DETAIL)
         try:
             payload = app_state.engine.answer(question)
         except ValueError:
@@ -678,6 +836,9 @@ def ask_service(app_state: object, question: str, debug: bool) -> AskResponse:
                 DAILY_LIMIT_DETAIL,
                 retry_after=str(exc.retry_after_seconds),
             )
+        except LlmDailyCapError:
+            _log_error(429, "daily_llm_cap", started)
+            raise AskServiceError(429, "daily_llm_cap", LLM_CAP_DETAIL)
         except GeminiRequestError as exc:
             status, code, detail = _gemini_status(getattr(exc, "kind", "other"))
             _log_error(status, code, started)

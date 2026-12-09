@@ -154,8 +154,9 @@ class Evidence:
     probability. On the live path, ``score`` is the MedCPT logit when
     ``score_kind`` is ``medcpt_logit`` (higher is better), or the 1-based
     PubMed rank when ``score_kind`` is ``pubmed_rank`` (1 is the first hit).
-    ``year``, ``journal``, and ``url`` are set for live PubMed records and
-    stay empty for FAISS chunks.
+    ``year``, ``journal``, ``url``, and ``title`` are set for live PubMed
+    records and stay empty for FAISS chunks. ``text`` is still
+    ``Title. Abstract``; ``title`` is the heading shown to a reader.
     """
 
     rank: int
@@ -167,6 +168,7 @@ class Evidence:
     journal: str = ""
     url: str = ""
     score_kind: str = ""
+    title: str = ""
 
 
 class RAGEngine:
@@ -473,6 +475,7 @@ class RAGEngine:
                 journal=article.journal,
                 url=article.url,
                 score_kind="pubmed_rank",
+                title=article.title,
             )
             for offset, article in enumerate(found.articles)
         ]
@@ -515,6 +518,7 @@ class RAGEngine:
                     journal=item.journal,
                     url=item.url,
                     score_kind="medcpt_logit",
+                    title=item.title,
                 )
             )
         meta = {
@@ -678,7 +682,7 @@ def _evidence_dicts(evidence: list[Evidence]) -> list[dict[str, object]]:
             "text": item.text,
             "score": item.score,
         }
-        for key in ("year", "journal", "url", "score_kind"):
+        for key in ("year", "journal", "url", "score_kind", "title"):
             value = getattr(item, key, "")
             if value:
                 row[key] = value
