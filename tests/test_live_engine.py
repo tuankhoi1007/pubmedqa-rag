@@ -1,5 +1,7 @@
 """Live engine tests. NCBI is mocked and Gemini is a scripted client."""
 
+import logging
+
 import httpx
 import pytest
 
@@ -147,8 +149,9 @@ def test_live_medcpt_score_is_the_logit(tmp_path, monkeypatch, caplog):
     assert result["evidence"][0]["url"] == "https://pubmed.ncbi.nlm.nih.gov/11/"
     assert result["evidence"][1]["score"] == pytest.approx(0.2)
     assert "top1_score" not in result
-    assert result["retrieval"]["query"] == "aspirin trial outcomes"
-    assert result["retrieval"]["query_kind"] == "original"
+    assert result["retrieval"]["query"] == "aspirin AND trial AND outcomes"
+    assert result["retrieval"]["query_mode"] == "keywords_and"
+    assert result["retrieval"]["query_kind"] == "keywords_and"
     assert result["retrieval"]["truncated_at_512"] == 1
     assert result["rerank"]["truncated_at_512"] == 1
     assert "[1] (pubid 11) Second. RESULTS: Same." in client.prompts[0]
@@ -177,7 +180,7 @@ def test_live_without_reranker_uses_pubmed_rank(tmp_path, monkeypatch):
     assert client.prompts
 
 
-def test_live_with_no_abstracts_is_out_of_scope_and_skips_gemini(tmp_path, monkeypatch):
+def test_live_with_no_abstracts_is_insufficient_evidence_and_skips_gemini(tmp_path, monkeypatch):
     monkeypatch.setenv("NCBI_EMAIL", EMAIL)
     monkeypatch.delenv("NCBI_API_KEY", raising=False)
 
@@ -201,15 +204,120 @@ def test_live_with_no_abstracts_is_out_of_scope_and_skips_gemini(tmp_path, monke
     )
     result = engine.answer("what is the capital of France")
     engine._live_retriever.close()
-    assert result["label"] == "out_of_scope"
+    assert result["label"] == "insufficient_evidence"
     assert result["sources"] == []
     assert result["evidence"] == []
     assert client.prompts == []
     assert scorer.calls == []
-    assert result["retrieval"]["query_kind"] == "original"
-    assert result["retrieval"]["query"] == "what is the capital of France"
+    assert result["retrieval"]["query_mode"] == "keywords_and"
+    assert result["retrieval"]["query_kind"] == "keywords_and"
+    assert result["retrieval"]["query"] == "capital AND france"
     assert result["retrieval"]["fallback_query"] == "capital OR france"
     assert "top1_score" not in result
+
+
+def _abstract_handler():
+    xml = "<PubmedArticleSet>" + _article("10", "Aspirin", "Infarction was lower.") + "</PubmedArticleSet>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("esearch.fcgi"):
+            return httpx.Response(200, json={"esearchresult": {"count": "4", "idlist": ["10"]}})
+        return httpx.Response(200, text=xml)
+
+    return handler
+
+
+def test_negative_logit_is_insufficient_evidence_and_skips_gemini(tmp_path, monkeypatch):
+    monkeypatch.setenv("NCBI_EMAIL", EMAIL)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    client = ScriptedClient()
+    scorer = FakeReranker([-0.4])
+    engine = _engine(
+        tmp_path,
+        _live(tmp_path, _abstract_handler()),
+        client,
+        reranker="medcpt",
+        reranker_impl=scorer,
+    )
+    result = engine.answer("Does aspirin reduce infarction in adults?")
+    engine._live_retriever.close()
+    assert result["label"] == "insufficient_evidence"
+    assert result["sources"] == []
+    assert result["prompt_id"] == "live_v2"
+    assert result["evidence"][0]["score"] == pytest.approx(-0.4)
+    assert client.prompts == []
+
+
+def test_zero_logit_still_calls_gemini(tmp_path, monkeypatch):
+    monkeypatch.setenv("NCBI_EMAIL", EMAIL)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    client = ScriptedClient()
+    engine = _engine(
+        tmp_path,
+        _live(tmp_path, _abstract_handler()),
+        client,
+        reranker="medcpt",
+        reranker_impl=FakeReranker([0.0]),
+    )
+    result = engine.answer("Does aspirin reduce infarction in adults?")
+    engine._live_retriever.close()
+    assert len(client.prompts) == 1
+    assert "out_of_scope" in client.prompts[0]
+    assert "insufficient_evidence" in client.prompts[0]
+    assert result["prompt_id"] == "live_v2"
+    assert result["label"] == "yes"
+
+
+def test_model_out_of_scope_cites_no_pmids(tmp_path, monkeypatch):
+    monkeypatch.setenv("NCBI_EMAIL", EMAIL)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    client = ScriptedClient("Conclusion: Not clinical.\nAnswer: out_of_scope\nSources: 1")
+    engine = _engine(
+        tmp_path,
+        _live(tmp_path, _abstract_handler()),
+        client,
+        reranker="medcpt",
+        reranker_impl=FakeReranker([2.0]),
+    )
+    result = engine.answer("Does aspirin reduce infarction in adults?")
+    engine._live_retriever.close()
+    assert result["label"] == "out_of_scope"
+    assert result["sources"] == []
+    assert len(client.prompts) == 1
+
+
+def test_model_insufficient_evidence_cites_no_pmids(tmp_path, monkeypatch):
+    monkeypatch.setenv("NCBI_EMAIL", EMAIL)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    client = ScriptedClient(
+        "Conclusion: The passages miss the comparison.\n"
+        "Answer: insufficient_evidence\n"
+        "Sources: 1"
+    )
+    engine = _engine(
+        tmp_path,
+        _live(tmp_path, _abstract_handler()),
+        client,
+        reranker="medcpt",
+        reranker_impl=FakeReranker([2.0]),
+    )
+    result = engine.answer("Does aspirin reduce infarction in adults?")
+    engine._live_retriever.close()
+    assert result["label"] == "insufficient_evidence"
+    assert result["sources"] == []
+
+
+def test_rank_scores_leave_the_logit_floor_off(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("NCBI_EMAIL", EMAIL)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+    client = ScriptedClient()
+    engine = _engine(tmp_path, _live(tmp_path, _abstract_handler()), client, reranker="none")
+    with caplog.at_level(logging.WARNING, logger="rag.engine"):
+        result = engine.answer("Does aspirin reduce infarction in adults?")
+    engine._live_retriever.close()
+    assert "live score floor is off" in caplog.text
+    assert result["label"] == "yes"
+    assert client.prompts
 
 
 def test_warmup_scores_one_pair_only_for_medcpt():

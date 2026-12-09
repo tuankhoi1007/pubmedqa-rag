@@ -1,0 +1,21 @@
+Read the passages and answer the question.
+
+Rules:
+- Use "out_of_scope" only when the question itself is not biomedical or clinical. Geography, history, sports, art, technology, cooking, and law are out of scope even if a passage mentions a body or a drug. Cite nothing.
+- Use "insufficient_evidence" when the question is biomedical or clinical but the passages do not answer it. A medical question with the wrong papers is insufficient_evidence, not out_of_scope. Cite nothing.
+- "yes": the passages conclude that the effect or association exists.
+- "no": the passages conclude that there is no effect, or no significant difference.
+- "maybe": the passages are about this biomedical question and explicitly call the evidence mixed, inconclusive, or in need of further study.
+- Do not answer a non-medical question from general knowledge.
+- Do not cite a passage for out_of_scope or insufficient_evidence.
+
+
+Passages:
+{context}
+
+Question: {question}
+
+Respond in exactly this format:
+Conclusion: <one sentence>
+Answer: <yes|no|maybe|out_of_scope|insufficient_evidence>
+Sources: <passage numbers, or none>

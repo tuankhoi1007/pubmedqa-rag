@@ -15,7 +15,12 @@ before that reorder.
 ``retriever="live"`` searches PubMed instead of the local index. It does
 not read the artifact and does not apply the dense score gate. Its
 evidence score is a MedCPT logit, or the 1-based PubMed rank when the
-reranker is ``none``.
+reranker is ``none``. The live prompt is ``live_v2``. With MedCPT, no
+abstract or a top-1 logit below ``live_min_rerank_score`` (default 0)
+returns ``insufficient_evidence`` and does not call Gemini.
+``out_of_scope`` is only the model's label for a question that is not
+biomedical or clinical. ``reranker="none"`` has no logit, so that score
+floor stays off and a warning is logged.
 Not medical advice.
 """
 
@@ -42,10 +47,11 @@ from rag.embedding import (
 )
 from rag.gemini import (
     DEFAULT_GENERATION_MODEL,
+    GeminiRequestError,
     GenerationResult,
     gemini_client_from_environment,
 )
-from rag.prompts import PROMPT_ID, accepted_sources, render_prompt
+from rag.prompts import LIVE_PROMPT_ID, PROMPT_ID, accepted_sources, render_prompt
 
 
 DEFAULT_MIN_SCORE = 0.68
@@ -70,6 +76,21 @@ def _resolve_min_score(value: float | None) -> float:
     return value
 
 
+def _resolve_live_min_score(value: float) -> float:
+    """Accept the live logit floor. The default 0 blocks a negative top logit."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            raise ValueError("live_min_rerank_score must be a finite number") from None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("live_min_rerank_score must be a finite number")
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError("live_min_rerank_score must be a finite number")
+    return value
+
+
 @dataclass(frozen=True)
 class RAGConfig:
     """Where the index lives and how many chunks to return."""
@@ -85,6 +106,7 @@ class RAGConfig:
     retriever: str = "faiss"
     live_retmax: int = 20
     live_cache_dir: Path | None = None
+    live_min_rerank_score: float = 0.0
 
     def __post_init__(self) -> None:
         artifact_dir = Path(self.artifact_dir)
@@ -121,6 +143,7 @@ class RAGConfig:
             raise ValueError("live_retmax must be an integer from 1 to 50")
         if self.live_cache_dir is not None:
             object.__setattr__(self, "live_cache_dir", Path(self.live_cache_dir))
+        object.__setattr__(self, "live_min_rerank_score", _resolve_live_min_score(self.live_min_rerank_score))
 
 
 @dataclass(frozen=True)
@@ -516,25 +539,33 @@ class RAGEngine:
         else:
             evidence, rerank_meta, truncated = self._rerank_live(question, hits)
             retrieval["truncated_at_512"] = truncated
-        if not evidence:
-            return {
-                "label": "out_of_scope",
+        if not evidence or self._live_logit_below_floor(evidence):
+            payload = {
+                "label": "insufficient_evidence",
                 "raw_response": "",
-                "evidence": [],
+                "evidence": _evidence_dicts(evidence),
                 "latency_seconds": time.perf_counter() - started,
                 "rate_limit_wait_seconds": 0.0,
                 "generation_seconds": 0.0,
                 "sources": [],
-                "prompt_id": self.config.prompt_id,
+                "prompt_id": LIVE_PROMPT_ID,
                 "retrieval": retrieval,
             }
+            if rerank_meta is not None:
+                payload["rerank"] = rerank_meta
+            return payload
         context = build_context([(item.pubid, item.text) for item in evidence])
-        prompt = render_prompt(question, context, self.config.prompt_id)
+        prompt = render_prompt(question, context, LIVE_PROMPT_ID)
         client = self._client
         if client is None:
             client = gemini_client_from_environment()
         call_started = time.perf_counter()
-        generated = client.generate(prompt, self.config.generation_model)
+        try:
+            generated = client.generate(prompt, self.config.generation_model)
+        except GeminiRequestError as exc:
+            exc.retrieval = retrieval
+            exc.evidence = _evidence_dicts(evidence)
+            raise
         call_elapsed = time.perf_counter() - call_started
         if isinstance(generated, GenerationResult):
             raw = generated.text
@@ -548,20 +579,43 @@ class RAGEngine:
             raw = ""
         if not isinstance(raw, str):
             raise TypeError("generation client must return a string")
+        label = parse_label(raw)
+        if label in ("out_of_scope", "insufficient_evidence"):
+            sources: list[int] = []
+        else:
+            sources = accepted_sources(raw, len(evidence))
         payload: dict[str, object] = {
-            "label": parse_label(raw),
+            "label": label,
             "raw_response": raw,
             "evidence": _evidence_dicts(evidence),
             "latency_seconds": time.perf_counter() - started,
             "rate_limit_wait_seconds": rate_limit_wait_seconds,
             "generation_seconds": generation_seconds,
-            "sources": accepted_sources(raw, len(evidence)),
-            "prompt_id": self.config.prompt_id,
+            "sources": sources,
+            "prompt_id": LIVE_PROMPT_ID,
             "retrieval": retrieval,
         }
         if rerank_meta is not None:
             payload["rerank"] = rerank_meta
         return payload
+
+    def _live_logit_below_floor(self, evidence: list[Evidence]) -> bool:
+        """True when MedCPT's top logit is below the live floor.
+
+        ``reranker="none"`` stores a PubMed rank, not a logit, so the floor
+        stays off and a warning is logged.
+        """
+        if self.config.reranker != "medcpt":
+            logger.warning(
+                "live score floor is off because reranker=%s has no MedCPT logit",
+                self.config.reranker,
+            )
+            return False
+        top = evidence[0]
+        if top.score_kind != "medcpt_logit":
+            logger.warning("live score floor is off because the top score is not a MedCPT logit")
+            return False
+        return float(top.score) < self.config.live_min_rerank_score
 
     def _read_artifact(self):
         import faiss

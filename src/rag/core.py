@@ -35,11 +35,14 @@ def build_context(samples: Any) -> str:
     return "\n\n".join(lines)
 
 
-_ANSWER_RE = re.compile(r"Answer:\s*\b(yes|no|maybe)\b", re.IGNORECASE)
+_ANSWER_RE = re.compile(
+    r"Answer:\s*\b(yes|no|maybe|out_of_scope|insufficient_evidence)\b",
+    re.IGNORECASE,
+)
 
 
 def parse_label(raw: str) -> str:
-    """Extract yes/no/maybe from model output; else ``parse_fail``."""
+    """Extract yes, no, maybe, out_of_scope, or insufficient_evidence; else ``parse_fail``."""
     if not raw:
         return "parse_fail"
     m = _ANSWER_RE.search(raw)

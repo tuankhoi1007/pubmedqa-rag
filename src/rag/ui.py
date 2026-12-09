@@ -91,12 +91,18 @@ _LABELS = {
     "maybe": ("MAYBE", "answer-maybe", _icon_maybe()),
     "parse_fail": ("PARSE FAIL", "answer-parse-fail", _icon_fail()),
     "out_of_scope": ("OUT OF SCOPE", "answer-out-of-scope", _icon_scope()),
+    "insufficient_evidence": (
+        "INSUFFICIENT EVIDENCE",
+        "answer-insufficient",
+        _icon_scope(),
+    ),
 }
 OUT_OF_SCOPE_MESSAGE = (
     "This question doesn't match the PubMedQA corpus. "
     "Try a biomedical yes/no question."
 )
 LIVE_OUT_OF_SCOPE_MESSAGE = "No PubMed abstract matched this question."
+INSUFFICIENT_EVIDENCE_MESSAGE = "The retrieved abstracts do not answer this question."
 
 CSS = f"""
 .gradio-container {{
@@ -164,6 +170,7 @@ CSS = f"""
 .answer-maybe {{ background: #FEF3C7; color: #78350F; }}
 .answer-parse-fail {{ background: #E2E8F0; color: #0F172A; }}
 .answer-out-of-scope {{ background: #E2E8F0; color: #1E293B; }}
+.answer-insufficient {{ background: #E2E8F0; color: #1E293B; }}
 .scope-note {{
   margin: 8px 0 0;
   color: #164E63;
@@ -428,6 +435,8 @@ def _label_html(label: str, *, live: bool = False) -> str:
     if label == "out_of_scope":
         message = LIVE_OUT_OF_SCOPE_MESSAGE if live else OUT_OF_SCOPE_MESSAGE
         note = f"<p class='scope-note'>{html.escape(message)}</p>"
+    elif label == "insufficient_evidence":
+        note = f"<p class='scope-note'>{html.escape(INSUFFICIENT_EVIDENCE_MESSAGE)}</p>"
     return (
         "<div class='answer-label "
         + css_class

@@ -10,9 +10,11 @@ import re
 from importlib.resources import files
 
 PROMPT_ID = "exp10"
+LIVE_PROMPT_ID = "live_v2"
 
 _FILES = {
     PROMPT_ID: "exp10.txt",
+    LIVE_PROMPT_ID: "live_v2.txt",
 }
 
 _SOURCES_LINE = re.compile(r"(?im)^[ \t]*Sources:[ \t]*(.*)$")

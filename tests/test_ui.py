@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from rag.api import create_app
 from rag.gemini import DailyLimitError, GeminiRequestError
 from rag.ui import (
+    INSUFFICIENT_EVIDENCE_MESSAGE,
     LIVE_OUT_OF_SCOPE_MESSAGE,
     OUT_OF_SCOPE_MESSAGE,
     VALIDATION_MESSAGE,
@@ -195,6 +196,16 @@ def test_live_score_is_not_rendered_as_an_inner_product():
     assert "Heart 2020" in sources
     assert "PubMed query: aspirin OR trial" in sources
     assert "https://pubmed.ncbi.nlm.nih.gov/21645374/" in sources
+
+
+def test_insufficient_evidence_shows_its_own_note():
+    payload = _payload(label="insufficient_evidence")
+    payload["sources"] = []
+    engine = FakeEngine(payload=payload)
+    _notice, label, _latency, _sources, _raw = answer_question(_ready_app(engine), QUESTION)
+    assert "INSUFFICIENT EVIDENCE" in label
+    assert INSUFFICIENT_EVIDENCE_MESSAGE in label
+    assert OUT_OF_SCOPE_MESSAGE not in label
 
 
 def test_live_out_of_scope_does_not_use_the_corpus_message():

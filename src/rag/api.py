@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 import os
 import re
 import threading
@@ -235,7 +236,14 @@ class AskResponse(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    label: Literal["yes", "no", "maybe", "parse_fail", "out_of_scope"]
+    label: Literal[
+        "yes",
+        "no",
+        "maybe",
+        "parse_fail",
+        "out_of_scope",
+        "insufficient_evidence",
+    ]
     sources: list[SourceModel]
     prompt_id: str
     latency_seconds: float
@@ -300,6 +308,7 @@ def create_app(
                 retriever=_choice_from_environment("RAG_RETRIEVER", ("faiss", "live"), "faiss"),
                 reranker=_choice_from_environment("RAG_RERANKER", ("none", "medcpt"), "none"),
                 live_retmax=_live_retmax_from_environment(),
+                live_min_rerank_score=_live_min_score_from_environment(),
             )
         if not isinstance(config, RAGConfig):
             raise TypeError("config must be a RAGConfig")
@@ -421,6 +430,20 @@ def _choice_from_environment(name: str, allowed: tuple[str, ...], default: str) 
     if value not in allowed:
         choices = " or ".join(allowed)
         raise ValueError(f"{name} must be {choices}")
+    return value
+
+
+def _live_min_score_from_environment() -> float:
+    """Blank keeps 0. A negative top-1 MedCPT logit then skips Gemini."""
+    raw = os.environ.get("RAG_LIVE_MIN_SCORE", "").strip()
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError("RAG_LIVE_MIN_SCORE must be a finite number") from None
+    if not math.isfinite(value):
+        raise ValueError("RAG_LIVE_MIN_SCORE must be a finite number")
     return value
 
 

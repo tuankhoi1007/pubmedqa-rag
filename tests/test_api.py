@@ -203,6 +203,17 @@ def test_out_of_scope_is_a_label_with_top1_score_and_no_sources():
     assert "raw_response" not in body
 
 
+def test_insufficient_evidence_is_a_label_with_no_sources():
+    payload = _payload(label="insufficient_evidence", sources=[])
+    engine = FakeEngine(payload=payload)
+    with TestClient(_app(engine)) as client:
+        response = client.post("/ask", json={"question": QUESTION})
+    body = response.json()
+    assert response.status_code == 200
+    assert body["label"] == "insufficient_evidence"
+    assert body["sources"] == []
+
+
 def test_parse_fail_stays_a_label():
     engine = FakeEngine(payload=_payload(label="parse_fail", sources=[]))
     with TestClient(_app(engine)) as client:
@@ -414,6 +425,7 @@ def test_factory_does_not_load_or_read_the_api_key(monkeypatch):
     monkeypatch.delenv("RAG_RETRIEVER", raising=False)
     monkeypatch.delenv("RAG_RERANKER", raising=False)
     monkeypatch.delenv("RAG_LIVE_RETMAX", raising=False)
+    monkeypatch.delenv("RAG_LIVE_MIN_SCORE", raising=False)
     monkeypatch.delenv("NCBI_EMAIL", raising=False)
     monkeypatch.delenv("NCBI_API_KEY", raising=False)
     calls = {"count": 0}
