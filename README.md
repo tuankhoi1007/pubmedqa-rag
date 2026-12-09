@@ -82,10 +82,10 @@ One run of `gemini-3.5-flash-lite`. This checks whether the system refuses. It i
 | Group | n | out_of_scope | insufficient_evidence | yes/no/maybe | errors |
 |---|---:|---:|---:|---:|---:|
 | Out of scope, held out | 30 | 16 | 14 | 0 | 0 |
-| Self-written medical | 30 | 0 | 9 | 21 | 0 |
+| LLM-written medical (dev) | 30 | 0 | 9 | 21 | 0 |
 | PubMedQA dev | 10 | 1 | 2 | 7 | 0 |
 
-The 30 medical questions were written for this check. They are not copied from PubMedQA. The sample is small and the table is a single run. A known limit: 9 of those 30 came back `insufficient_evidence`, mostly because the query fell through to `fallback_or` (8 of the 9). `dev-h6`, a PubMedQA question on mortality after emergency laparotomy, was labeled `out_of_scope`.
+The 30 medical questions were written by an LLM and used as the dev set while tuning live mode. They are not copied from PubMedQA. The sample is small and the table is a single run. A known limit: 9 of those 30 came back `insufficient_evidence`, mostly because the query fell through to `fallback_or` (8 of the 9). `dev-h6`, a PubMedQA question on mortality after emergency laparotomy, was labeled `out_of_scope`.
 
 MedCPT and the prompt see `Title. Abstract`. Year and journal are metadata, not part of that text. The passage is truncated at 512 tokens; the count is logged. With `RAG_RERANKER=medcpt` (the setting `try_live.py` uses), `score` is the MedCPT logit, and a higher logit is better. With `reranker=none`, `score` is the 1-based PubMed rank, and 1 is the first hit. Neither number is a FAISS inner product, and the 0.68 gate is not used. Each cited source includes the PMID and `https://pubmed.ncbi.nlm.nih.gov/<PMID>/`.
 
@@ -99,6 +99,25 @@ python scripts/try_live.py "Does aspirin reduce the risk of myocardial infarctio
 ```
 
 `try_live.py` calls NCBI and Gemini for that one question. Leave `NCBI_API_KEY` unset unless you have one; do not commit either value.
+
+### Outside PubMedQA
+
+One run of `gemini-3.5-flash-lite` on 100 BioASQ yes/no questions that do not overlap the labeled PubMedQA set (seed 20261210, 70 yes / 30 no). Parameters were left at the shipped settings. `maybe`, `insufficient_evidence`, `out_of_scope`, and `parse_fail` count as wrong. The always-yes baseline on this sample is 70%. Closed-book uses `closed_book_v1` and sees no passages. PMID hit rate is the share of questions where at least one cited PMID is in the BioASQ gold document list.
+
+| System | Accuracy (95% CI) | Always yes | Macro-F1 | Answered | Accuracy if answered | Gold PMID hit | BoolQ cited |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v1, 1,000 abstracts | 11.0% (5.0–17.0) | 70% | 0.181 | 31.0% | 35.5% | 0.0% | 3/46 |
+| 50k + MedCPT | 37.0% (28.0–47.0) | 70% | 0.442 | 66.0% | 56.1% | 4.0% | 9/46 |
+| live_v2 | 63.0% (54.0–72.0) | 70% | 0.728 | 67.0% | 94.0% | 41.0% | 0/46 |
+| closed-book | 86.0% (79.0–92.0) | 70% | 0.860 | 92.0% | 93.5% |  |  |
+
+Closed-book (86%) beats every retrieval system. On the questions that received a yes or no, live_v2 (94.0%) and closed-book (93.5%) are about equal, so retrieval did not make the answers more correct on this set. Retrieval adds a PubMed citation that can be checked, and live_v2 cites a BioASQ gold PMID on 41% of questions. It also abstains: 0 of 46 BoolQ questions were answered with a citation. BioASQ questions have been public since 2013 and may already sit in Gemini's training data, which can inflate the closed-book score.
+
+live_v2 accuracy (63%) is below the always-yes baseline (70%) because the system abstains on 33% of questions and those abstentions count as wrong. Its macro-F1 is 0.728, against 0.412 for always predicting yes.
+
+79 of 146 live queries fell back to OR. Query construction is the main bottleneck.
+
+The comparison is 100 BioASQ questions and 46 BoolQ questions, one run, with no tuning on this set. The run made 402 Gemini calls, 1 retry, and 0 errors, in 1885 seconds on a GTX 1650. The BoolQ column counts yes, no, or maybe answers that also named a passage.
 
 ## Reproduce
 
