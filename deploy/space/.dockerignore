@@ -1,0 +1,14 @@
+.env
+.env.*
+.venv
+results
+artifacts
+.git
+tests
+docs
+data
+notebooks
+**/__pycache__
+**/*.pyc
+*.faiss
+*.npy
