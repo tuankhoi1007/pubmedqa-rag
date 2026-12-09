@@ -71,6 +71,10 @@ The live path has three layers.
 
 3. **Labels (`live_v2`).** The model may answer `yes`, `no`, or `maybe` and cite PMIDs. `out_of_scope` means the question is not biomedical or clinical. `insufficient_evidence` means it is biomedical but the abstracts do not answer it. Both of those labels cite no PMIDs. The FAISS prompt remains `exp10`. Gemini retries at most three times on a timeout or HTTP 429, 500, or 503, with exponential backoff and jitter, and waits at least as long as `Retry-After` (capped at 60 seconds). When the retries are exhausted the call is an error and does not receive a label. The error log records the HTTP status when the SDK stored one, the exception class, the retry count, and `Retry-After` when the header was present. It does not record the request text or the API key.
 
+`RAG_DAILY_LLM_CAP` is the cost backstop for a demo. A missing value means 200 Gemini calls per Asia/Ho_Chi_Minh day inside the process that is running. `off` disables it. The count is in memory and returns to zero when that process starts again. A question stopped by the score floor does not count. Over the cap the server says `demo đã hết lượt hôm nay` and does not call Gemini. `RAG_IP_HOURLY_CAP` defaults to 10 questions an hour for the rightmost `X-Forwarded-For` address, which is the hop a proxy appends. That counter is in memory too. A floor rejection still counts toward the hourly limit because PubMed and MedCPT ran.
+
+The Hugging Face demo is a separate tree. `python scripts/pack_space.py` copies the app into `dist/space/`, checks that the prompt files traveled with it, and loads `live_v2` from that directory. This README stays the project README. The Space image runs live retrieval with MedCPT on CPU and does not contain the FAISS index. `/` redirects to `/ui`.
+
 ### live_v2 refusal check
 
 One run of `gemini-3.5-flash-lite`. This checks whether the system refuses. It is not an accuracy number. Quote accuracy only from the 50k index (67.0%).
@@ -151,7 +155,7 @@ python -m scripts.analysis.run --cache-dir C:\path\to\cache
 3. **The v1 accuracy is a ceiling.** Retrieval over 1,000 gold abstracts is close to PubMedQA's reasoning-required setup. Quote the 50k rows for a search that can miss.
 4. **"maybe" is mostly wrong** on the ceiling run (F1 0.111). The conclusion (`long_answer`) is not in the retrieved context.
 5. **The dev split was reused for tuning.** Prompt and `top_k` were chosen on rows `[0, 200)`. Quote the held-out numbers.
-6. **The generator is a paid API with quotas.** The demo is a local server, not a public deployment. MedCPT stays off unless a run sets `--reranker medcpt` or `RAG_RERANKER=medcpt`.
+6. **The generator is a paid API with quotas.** `RAG_DAILY_LLM_CAP` defaults to 200 Gemini calls per Asia/Ho_Chi_Minh day in the running process. The count lives in memory and a restart clears it. MedCPT stays off unless a run sets `--reranker medcpt` or `RAG_RERANKER=medcpt`.
 7. **Live PubMed mode has no accuracy number.** The live_v2 table is a refusal check on 70 questions, run once. Quote accuracy only from the 50k row (67.0%).
 
 ## Layout
