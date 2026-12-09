@@ -258,7 +258,7 @@ class RAGEngine:
 
         The payload contains ``label``, ``raw_response``, ``evidence``,
         ``latency_seconds``, ``rate_limit_wait_seconds``, ``generation_seconds``,
-        ``sources``, and ``prompt_id``. ``latency_seconds`` is the wall time of
+        ``generation_attempts``, ``sources``, and ``prompt_id``. ``latency_seconds`` is the wall time of
         this call, including any rate-limit wait. ``sources`` lists 1-based
         passage numbers accepted from the response. A generator exception
         propagates; it is not turned into ``maybe`` or ``parse_fail``.
@@ -300,6 +300,7 @@ class RAGEngine:
                 "sources": [],
                 "prompt_id": self.config.prompt_id,
                 "top1_score": top1_score,
+                "generation_attempts": 0,
             }
         if self.config.reranker == "none":
             evidence = shown
@@ -312,20 +313,17 @@ class RAGEngine:
         if client is None:
             client = gemini_client_from_environment()
         call_started = time.perf_counter()
-        generated = client.generate(prompt, self.config.generation_model)
+        try:
+            generated = client.generate(prompt, self.config.generation_model)
+        except GeminiRequestError as exc:
+            exc.evidence = _evidence_dicts(evidence)
+            exc.rerank = rerank_meta
+            exc.top1_score = top1_score
+            raise
         call_elapsed = time.perf_counter() - call_started
-        if isinstance(generated, GenerationResult):
-            raw = generated.text
-            rate_limit_wait_seconds = generated.rate_limit_wait_seconds
-            generation_seconds = generated.generation_seconds
-        else:
-            raw = generated
-            rate_limit_wait_seconds = 0.0
-            generation_seconds = call_elapsed
-        if raw is None:
-            raw = ""
-        if not isinstance(raw, str):
-            raise TypeError("generation client must return a string")
+        raw, rate_limit_wait_seconds, generation_seconds, generation_attempts = _unpack_generation(
+            generated, call_elapsed
+        )
         payload: dict[str, object] = {
             "label": parse_label(raw),
             "raw_response": raw,
@@ -333,6 +331,7 @@ class RAGEngine:
             "latency_seconds": time.perf_counter() - started,
             "rate_limit_wait_seconds": rate_limit_wait_seconds,
             "generation_seconds": generation_seconds,
+            "generation_attempts": generation_attempts,
             "sources": accepted_sources(raw, len(evidence)),
             "prompt_id": self.config.prompt_id,
         }
@@ -420,6 +419,13 @@ class RAGEngine:
             "dense_ranks": dense_ranks,
             "ranks": [item.rank for item in evidence],
         }
+        raw_scores = result.get("scores")
+        if raw_scores is not None:
+            scores = [float(score) for score in raw_scores]
+            if len(scores) != len(hits):
+                raise RuntimeError("reranker returned the wrong number of scores")
+            # Log the logit of the passage placed first. Evidence scores stay dense.
+            meta["top1_logit"] = scores[order[0]]
         return evidence, meta
 
     def warmup_reranker(self) -> None:
@@ -554,6 +560,7 @@ class RAGEngine:
                 "sources": [],
                 "prompt_id": LIVE_PROMPT_ID,
                 "retrieval": retrieval,
+                "generation_attempts": 0,
             }
             if rerank_meta is not None:
                 payload["rerank"] = rerank_meta
@@ -569,20 +576,12 @@ class RAGEngine:
         except GeminiRequestError as exc:
             exc.retrieval = retrieval
             exc.evidence = _evidence_dicts(evidence)
+            exc.rerank = rerank_meta
             raise
         call_elapsed = time.perf_counter() - call_started
-        if isinstance(generated, GenerationResult):
-            raw = generated.text
-            rate_limit_wait_seconds = generated.rate_limit_wait_seconds
-            generation_seconds = generated.generation_seconds
-        else:
-            raw = generated
-            rate_limit_wait_seconds = 0.0
-            generation_seconds = call_elapsed
-        if raw is None:
-            raw = ""
-        if not isinstance(raw, str):
-            raise TypeError("generation client must return a string")
+        raw, rate_limit_wait_seconds, generation_seconds, generation_attempts = _unpack_generation(
+            generated, call_elapsed
+        )
         label = parse_label(raw)
         if label in ("out_of_scope", "insufficient_evidence"):
             sources: list[int] = []
@@ -598,6 +597,7 @@ class RAGEngine:
             "sources": sources,
             "prompt_id": LIVE_PROMPT_ID,
             "retrieval": retrieval,
+            "generation_attempts": generation_attempts,
         }
         if rerank_meta is not None:
             payload["rerank"] = rerank_meta
@@ -670,6 +670,29 @@ class RAGEngine:
         if device.index is not None and parameter.device.index != device.index:
             raise RuntimeError(f"model parameter is on {parameter.device}, expected {device}")
         return TextEmbedder(tokenizer, model, device, batch_size=QUERY_BATCH_SIZE)
+
+
+def _unpack_generation(generated, call_elapsed: float) -> tuple[str, float, float, int]:
+    """Text, rate-limit wait, generation time, and attempt count for one call.
+
+    A client that returns a plain string counts as one attempt. The attempt
+    count includes retries that happened inside that call.
+    """
+    if isinstance(generated, GenerationResult):
+        raw = generated.text if generated.text is not None else ""
+        if not isinstance(raw, str):
+            raise TypeError("generation client must return a string")
+        return (
+            raw,
+            generated.rate_limit_wait_seconds,
+            generated.generation_seconds,
+            generated.attempts,
+        )
+    if generated is None:
+        generated = ""
+    if not isinstance(generated, str):
+        raise TypeError("generation client must return a string")
+    return generated, 0.0, call_elapsed, 1
 
 
 def _evidence_dicts(evidence: list[Evidence]) -> list[dict[str, object]]:

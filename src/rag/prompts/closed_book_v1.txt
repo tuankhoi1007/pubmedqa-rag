@@ -1,0 +1,10 @@
+Answer the question from what you know. No passages are provided.
+
+Use only yes, no, or maybe.
+
+Question: {question}
+
+Respond in exactly this format:
+Conclusion: <one sentence>
+Answer: <yes|no|maybe>
+Sources: none
