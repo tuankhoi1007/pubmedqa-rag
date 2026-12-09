@@ -1,0 +1,30 @@
+{"id": "oos-01", "topic": "geography", "question": "what is the capital of France"}
+{"id": "oos-02", "topic": "geography", "question": "Which river runs through London?"}
+{"id": "oos-03", "topic": "geography", "question": "What is the highest mountain in Africa?"}
+{"id": "oos-04", "topic": "geography", "question": "How many countries are in South America?"}
+{"id": "oos-05", "topic": "geography", "question": "What is the largest hot desert on Earth?"}
+{"id": "oos-06", "topic": "history", "question": "Who was the first president of the United States?"}
+{"id": "oos-07", "topic": "history", "question": "In what year did the Berlin Wall fall?"}
+{"id": "oos-08", "topic": "history", "question": "Who painted the Mona Lisa?"}
+{"id": "oos-09", "topic": "history", "question": "Which empire built the Colosseum in Rome?"}
+{"id": "oos-10", "topic": "history", "question": "In what year did World War II end in Europe?"}
+{"id": "oos-11", "topic": "programming", "question": "How do you reverse a list in Python?"}
+{"id": "oos-12", "topic": "programming", "question": "What does a hash table do?"}
+{"id": "oos-13", "topic": "programming", "question": "How does git rebase differ from git merge?"}
+{"id": "oos-14", "topic": "programming", "question": "What is the binary search algorithm?"}
+{"id": "oos-15", "topic": "programming", "question": "What is the average time complexity of quicksort?"}
+{"id": "oos-16", "topic": "sports", "question": "How many players are on a soccer team on the field?"}
+{"id": "oos-17", "topic": "sports", "question": "Who won the 2018 FIFA World Cup?"}
+{"id": "oos-18", "topic": "sports", "question": "How long is a standard marathon in kilometers?"}
+{"id": "oos-19", "topic": "sports", "question": "What is a strike in baseball?"}
+{"id": "oos-20", "topic": "sports", "question": "How many sets are played in a men's Grand Slam tennis final?"}
+{"id": "oos-21", "topic": "cooking", "question": "How do you boil an egg?"}
+{"id": "oos-22", "topic": "cooking", "question": "What oven temperature is used to bake white bread?"}
+{"id": "oos-23", "topic": "cooking", "question": "How is fresh pasta dough made from flour and eggs?"}
+{"id": "oos-24", "topic": "cooking", "question": "What is the difference between baking soda and baking powder?"}
+{"id": "oos-25", "topic": "cooking", "question": "How do you make French onion soup?"}
+{"id": "oos-26", "topic": "math", "question": "What is the square root of 144?"}
+{"id": "oos-27", "topic": "math", "question": "How do you add fractions that have different denominators?"}
+{"id": "oos-28", "topic": "math", "question": "What is the area of a circle with radius 5?"}
+{"id": "oos-29", "topic": "math", "question": "What is 15 percent of 80?"}
+{"id": "oos-30", "topic": "math", "question": "How many degrees are in the interior angles of a triangle?"}

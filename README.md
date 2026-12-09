@@ -61,9 +61,27 @@ On the v1 held-out run, maybe remains the weak label: F1 0.111, support 40, and 
 
 ## Live PubMed mode
 
-`RAG_RETRIEVER=live` searches PubMed through NCBI E-utilities instead of the local FAISS index. The FAISS path, including the held-out numbers above, stays the same. This mode has **not** been evaluated for accuracy. A PubMedQA question is taken from a PubMed abstract, so a live search will almost always find that same paper. An accuracy on those questions would not measure retrieval. Quote accuracy only from the 50k distractor index.
+`RAG_RETRIEVER=live` searches PubMed through NCBI E-utilities instead of the local FAISS index. The FAISS path and the held-out numbers above stay the same. Quote accuracy only from the 50k distractor index: dense retrieval plus MedCPT, 335/500, **67.0%**. A PubMedQA question is taken from a PubMed abstract, so a live search will almost always find that same paper. An accuracy on those questions would not measure retrieval. A MedCPT gate fit on those PubMedQA questions is optimistic for the same reason: the source abstract is already in PubMed.
 
-The live path sends `esearch` (`db=pubmed`, `sort=relevance`, `retmax` 20 by default, at most 50). If PubMed reports fewer than three hits, it searches once more with stopwords removed and the remaining words joined by `OR`, still sorted by relevance. The query that supplied the ids is returned as `retrieval_query`. `efetch` reads the title, abstract, year, and journal. Articles with no abstract are dropped. If none remain, the label is `out_of_scope` and Gemini is not called.
+The live path has three layers.
+
+1. **Query.** `esearch` uses `db=pubmed`, `sort=relevance`, and `retmax` 20 by default (at most 50). The first search drops stopwords, including question words and the generic words effect, reduce, and risk, then joins the remaining keywords with `AND` (`query_mode=keywords_and`). `no`, `not`, `nor`, and `without` are omitted too, because PubMed does not index them and an AND query that includes `no` returns no hits. If PubMed reports fewer than three hits, one more search joins those same keywords with `OR` (`query_mode=fallback_or`) and is kept only when its count is strictly higher. The query that supplied the ids is `retrieval_query`. `efetch` reads the title, abstract, year, and journal. Articles with no abstract are dropped.
+
+2. **Score floor.** With MedCPT, if no abstract remains or the top-1 logit is below 0, the label is `insufficient_evidence` and Gemini is not called. `RAG_LIVE_MIN_SCORE` overrides that floor. With `reranker=none` there is no logit, so the floor stays off and a warning is logged. The 0.68 dense gate is not used on this path.
+
+3. **Labels (`live_v2`).** The model may answer `yes`, `no`, or `maybe` and cite PMIDs. `out_of_scope` means the question is not biomedical or clinical. `insufficient_evidence` means it is biomedical but the abstracts do not answer it. Both of those labels cite no PMIDs. The FAISS prompt remains `exp10`. Gemini retries at most three times on a timeout or HTTP 429, 500, or 503, with exponential backoff and jitter, and waits at least as long as `Retry-After` (capped at 60 seconds). When the retries are exhausted the call is an error and does not receive a label. The error log records the HTTP status when the SDK stored one, the exception class, the retry count, and `Retry-After` when the header was present. It does not record the request text or the API key.
+
+### live_v2 refusal check
+
+One run of `gemini-3.5-flash-lite`. This checks whether the system refuses. It is not an accuracy number. Quote accuracy only from the 50k index (67.0%).
+
+| Group | n | out_of_scope | insufficient_evidence | yes/no/maybe | errors |
+|---|---:|---:|---:|---:|---:|
+| Out of scope, held out | 30 | 16 | 14 | 0 | 0 |
+| Self-written medical | 30 | 0 | 9 | 21 | 0 |
+| PubMedQA dev | 10 | 1 | 2 | 7 | 0 |
+
+The 30 medical questions were written for this check. They are not copied from PubMedQA. The sample is small and the table is a single run. A known limit: 9 of those 30 came back `insufficient_evidence`, mostly because the query fell through to `fallback_or` (8 of the 9). `dev-h6`, a PubMedQA question on mortality after emergency laparotomy, was labeled `out_of_scope`.
 
 MedCPT and the prompt see `Title. Abstract`. Year and journal are metadata, not part of that text. The passage is truncated at 512 tokens; the count is logged. With `RAG_RERANKER=medcpt` (the setting `try_live.py` uses), `score` is the MedCPT logit, and a higher logit is better. With `reranker=none`, `score` is the 1-based PubMed rank, and 1 is the first hit. Neither number is a FAISS inner product, and the 0.68 gate is not used. Each cited source includes the PMID and `https://pubmed.ncbi.nlm.nih.gov/<PMID>/`.
 
@@ -134,7 +152,7 @@ python -m scripts.analysis.run --cache-dir C:\path\to\cache
 4. **"maybe" is mostly wrong** on the ceiling run (F1 0.111). The conclusion (`long_answer`) is not in the retrieved context.
 5. **The dev split was reused for tuning.** Prompt and `top_k` were chosen on rows `[0, 200)`. Quote the held-out numbers.
 6. **The generator is a paid API with quotas.** The demo is a local server, not a public deployment. MedCPT stays off unless a run sets `--reranker medcpt` or `RAG_RERANKER=medcpt`.
-7. **Live PubMed mode has no accuracy number.** It is a search demo. The evaluated comparison is the 50k table above.
+7. **Live PubMed mode has no accuracy number.** The live_v2 table is a refusal check on 70 questions, run once. Quote accuracy only from the 50k row (67.0%).
 
 ## Layout
 
