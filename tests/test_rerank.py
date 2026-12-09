@@ -575,3 +575,40 @@ def test_medcpt_fp32_top10_matches_h1_on_five_n50000_questions():
                 }
             )
     assert mismatches == []
+
+
+def test_rerank_records_top1_logit_without_changing_dense_scores(tmp_path, monkeypatch):
+    from rag.gemini import GenerationResult
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("RAG_MIN_SCORE", raising=False)
+    _write_artifact(tmp_path)
+
+    class AttemptClient:
+        def generate(self, prompt, model):
+            return GenerationResult(
+                text="Answer: yes\nSources: 1",
+                rate_limit_wait_seconds=0.0,
+                generation_seconds=0.1,
+                attempts=3,
+            )
+
+    engine = _engine(tmp_path, AttemptClient(), scorer=FakeReranker([0.0, 0.0, 4.0]), min_score=0.68)
+    result = engine.answer(QUESTION)
+
+    assert result["rerank"]["top1_logit"] == pytest.approx(4.0)
+    assert result["evidence"][0]["score"] == pytest.approx(0.1)
+    assert result["evidence"][1]["score"] == pytest.approx(0.68)
+    assert result["top1_score"] == pytest.approx(0.68)
+    assert result["generation_attempts"] == 3
+
+    blocked = _engine(
+        tmp_path,
+        ScriptedClient(),
+        scorer=FakeReranker([5.0, 0.0, 0.0]),
+        min_score=0.9,
+    )
+    missed = blocked.answer(QUESTION)
+    assert missed["label"] == "out_of_scope"
+    assert missed["generation_attempts"] == 0
+    assert missed["sources"] == []

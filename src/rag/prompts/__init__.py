@@ -11,10 +11,12 @@ from importlib.resources import files
 
 PROMPT_ID = "exp10"
 LIVE_PROMPT_ID = "live_v2"
+CLOSED_BOOK_PROMPT_ID = "closed_book_v1"
 
 _FILES = {
     PROMPT_ID: "exp10.txt",
     LIVE_PROMPT_ID: "live_v2.txt",
+    CLOSED_BOOK_PROMPT_ID: "closed_book_v1.txt",
 }
 
 _SOURCES_LINE = re.compile(r"(?im)^[ \t]*Sources:[ \t]*(.*)$")
@@ -46,6 +48,16 @@ def render_prompt(question: str, context: str, prompt_id: str = PROMPT_ID) -> st
         return values[match.group(1)]
 
     return re.sub(r"\{(question|context)\}", replace, template)
+
+
+def render_closed_book(question: str) -> str:
+    """Fill ``closed_book_v1``. The template has a question and no passages."""
+    template = load_prompt(CLOSED_BOOK_PROMPT_ID)
+    if template.count("{question}") != 1 or "{context}" in template:
+        raise RuntimeError("closed_book_v1 must ask one question and include no passages")
+    if not isinstance(question, str) or not question.strip():
+        raise TypeError("question must be a non-empty string")
+    return template.replace("{question}", question, 1)
 
 
 def accepted_sources(raw: str, passage_count: int) -> list[int]:
