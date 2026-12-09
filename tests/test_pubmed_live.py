@@ -12,6 +12,7 @@ from rag.pubmed_live import (
     LivePubMedRetriever,
     PubmedCache,
     PubmedLiveError,
+    keywords_and_query,
     or_fallback_query,
     parse_pubmed_xml,
     passage_text,
@@ -67,14 +68,29 @@ def _retriever(tmp_path, handler, **kwargs) -> LivePubMedRetriever:
     ), transport
 
 
-def test_or_fallback_drops_stopwords_and_joins_with_or():
+def test_keywords_and_drops_question_words_and_generic_clinical_words():
+    assert (
+        keywords_and_query("Does aspirin reduce the risk of myocardial infarction?")
+        == "aspirin AND myocardial AND infarction"
+    )
+    assert (
+        keywords_and_query(
+            "In adults who have had an ischemic stroke, does starting a statin "
+            "compared with no statin reduce the risk of another stroke?"
+        )
+        == "adults AND ischemic AND stroke AND statin"
+    )
+
+
+def test_or_fallback_uses_the_same_keywords():
     query = or_fallback_query("Does aspirin reduce infarction in adults?")
-    assert query == "aspirin OR reduce OR infarction OR adults"
+    assert query == "aspirin OR infarction OR adults"
 
 
 def test_or_fallback_skips_a_query_that_would_not_change():
     assert or_fallback_query("aspirin") is None
     assert or_fallback_query("the of a") is None
+    assert keywords_and_query("what is the") == ""
 
 
 def test_passage_text_is_title_dot_abstract():
@@ -128,8 +144,9 @@ def test_short_esearch_retries_once_with_or_and_records_the_query(tmp_path, monk
     finally:
         retriever.close()
 
-    assert result.query_kind == "or_fallback"
-    assert result.query == "aspirin OR reduce OR infarction OR adults"
+    assert result.query_mode == "fallback_or"
+    assert result.query_kind == "fallback_or"
+    assert result.query == "aspirin OR infarction OR adults"
     assert result.fallback_query == result.query
     assert result.esearch_count == 4
     assert [article.pmid for article in result.articles] == ["10", "11", "12"]
@@ -137,7 +154,29 @@ def test_short_esearch_retries_once_with_or_and_records_the_query(tmp_path, monk
     assert result.meta()["query"] == result.query
     esearch_calls = [item for item in transport.requests if item.url.path.endswith("esearch.fcgi")]
     assert len(esearch_calls) == 2
+    assert esearch_calls[0].url.params["term"] == "aspirin AND infarction AND adults"
+    assert esearch_calls[1].url.params["term"] == "aspirin OR infarction OR adults"
     assert len([item for item in transport.requests if item.url.path.endswith("efetch.fcgi")]) == 1
+
+
+def test_stopwords_only_do_not_call_ncbi(tmp_path, monkeypatch):
+    monkeypatch.setenv("NCBI_EMAIL", EMAIL)
+    monkeypatch.delenv("NCBI_API_KEY", raising=False)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("NCBI should not be called")
+
+    retriever, transport = _retriever(tmp_path, handler)
+    try:
+        result = retriever.retrieve("what is the")
+    finally:
+        retriever.close()
+
+    assert result.query_mode == "keywords_and"
+    assert result.query == ""
+    assert result.articles == ()
+    assert result.esearch_count == 0
+    assert transport.requests == []
 
 
 def test_three_or_more_hits_do_not_send_the_or_query(tmp_path, monkeypatch):
@@ -157,9 +196,10 @@ def test_three_or_more_hits_do_not_send_the_or_query(tmp_path, monkeypatch):
     finally:
         retriever.close()
 
-    assert result.query_kind == "original"
+    assert result.query_mode == "keywords_and"
+    assert result.query_kind == "keywords_and"
     assert result.fallback_query == ""
-    assert result.query == "Does aspirin reduce infarction in adults?"
+    assert result.query == "aspirin AND infarction AND adults"
     assert len([item for item in transport.requests if item.url.path.endswith("esearch.fcgi")]) == 1
 
 
@@ -319,6 +359,7 @@ def test_esearch_json_round_trip_uses_the_count_not_only_the_page(tmp_path, monk
     finally:
         retriever.close()
 
-    assert result.query_kind == "original"
+    assert result.query_mode == "keywords_and"
+    assert result.query == "aspirin AND trial AND outcome"
     assert result.esearch_count == 80
     assert transport.requests[0].url.params["retmax"] == "20"

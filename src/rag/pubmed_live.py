@@ -5,11 +5,14 @@ This module does not read the FAISS index and does not call Gemini.
 optional and is read from the environment at request time. Neither value is
 written into logs or error messages.
 
-The first esearch sends the question as PubMed receives it, so PubMed ANDs
-the words. When that search reports fewer than three hits, one follow-up
-search drops stopwords and joins the remaining words with OR. ``sort`` stays
-``relevance``. Articles without an abstract are dropped. Passage text is
-``Title. Abstract``; year and journal stay on the article record.
+The first esearch drops stopwords and joins the remaining keywords with AND.
+Question words and the generic words ``effect``, ``reduce``, and ``risk`` are
+stopwords. ``no``, ``not``, ``nor``, and ``without`` are also omitted: PubMed
+does not index them, and an AND query that still contained ``no`` returned
+zero hits. When that search reports fewer than three hits, one follow-up
+search joins the same keywords with OR. ``sort`` stays ``relevance``.
+Articles without an abstract are dropped. Passage text is ``Title. Abstract``;
+year and journal stay on the article record.
 """
 
 from __future__ import annotations
@@ -47,7 +50,10 @@ _STOPWORDS = frozenset(
     a an the of and or to for in on with from by at as is are was were be been being
     this that these those it its into over under than then so if but about during
     before after between among per via do does did doing what which who whom whose
-    how when where why
+    how when where why can could should would may might must have has had having
+    there any effect effects reduce reduces reduced reducing reduction risk risks
+    compared comparison versus vs starting start started another
+    no not nor without
     """.split()
 )
 
@@ -92,6 +98,7 @@ class LiveResult:
     articles: tuple[Article, ...]
     query: str
     query_kind: str
+    query_mode: str
     fallback_query: str
     esearch_count: int
     dropped_no_abstract: int
@@ -105,6 +112,7 @@ class LiveResult:
             "retriever": "live",
             "query": self.query,
             "query_kind": self.query_kind,
+            "query_mode": self.query_mode,
             "fallback_query": self.fallback_query,
             "esearch_count": self.esearch_count,
             "dropped_no_abstract": self.dropped_no_abstract,
@@ -129,20 +137,34 @@ def passage_text(title: str, abstract: str) -> str:
     return title or abstract
 
 
-def or_fallback_query(question: str) -> str | None:
-    """Drop stopwords and join the remaining words with OR.
+def keyword_tokens(question: str) -> list[str]:
+    """Lowercase content words, in order, with duplicates removed."""
+    tokens = clean_and_tokenize(" ".join(question.split()), _STOPWORDS)
+    unique: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        if token in seen:
+            continue
+        seen.add(token)
+        unique.append(token)
+    return unique
 
-    Returns ``None`` when that query would be empty or identical to the
-    original question, so the caller does not send a duplicate esearch.
+
+def keywords_and_query(question: str) -> str:
+    """Content words joined with AND. Empty when every word is a stopword."""
+    return " AND ".join(keyword_tokens(question))
+
+
+def or_fallback_query(question: str) -> str | None:
+    """Join the same keywords with OR.
+
+    Returns ``None`` when there are fewer than two keywords, so the caller
+    does not send an esearch identical to the AND query.
     """
-    normalized = " ".join(question.split())
-    tokens = clean_and_tokenize(normalized, _STOPWORDS)
-    if not tokens:
+    tokens = keyword_tokens(question)
+    if len(tokens) < 2:
         return None
-    query = " OR ".join(tokens)
-    if query.lower() == normalized.lower():
-        return None
-    return query
+    return " OR ".join(tokens)
 
 
 def requests_per_second_from_environment(environ: os._Environ[str] | dict[str, str] | None = None) -> float:
@@ -337,18 +359,32 @@ class LivePubMedRetriever:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         term = " ".join(question.split())
+        and_query = keywords_and_query(term)
+        if not and_query:
+            return LiveResult(
+                articles=(),
+                query="",
+                query_kind="keywords_and",
+                query_mode="keywords_and",
+                fallback_query="",
+                esearch_count=0,
+                dropped_no_abstract=0,
+                esearch_seconds=0.0,
+                efetch_seconds=0.0,
+                retmax=self.retmax,
+            )
         esearch_started = time.perf_counter()
-        first = self._esearch(term)
+        first = self._esearch(and_query)
         fallback = or_fallback_query(term)
         chosen = first
-        kind = "original"
+        kind = "keywords_and"
         fallback_query = ""
         if first.count < MIN_HITS_BEFORE_FALLBACK and fallback:
             second = self._esearch(fallback)
             fallback_query = fallback
             if second.count > first.count:
                 chosen = second
-                kind = "or_fallback"
+                kind = "fallback_or"
         esearch_seconds = time.perf_counter() - esearch_started
         fetch_started = time.perf_counter()
         by_pmid = self._load_articles(chosen.pmids)
@@ -362,7 +398,7 @@ class LivePubMedRetriever:
                 continue
             kept.append(article)
         logger.info(
-            "pubmed live query_kind=%s esearch_count=%s kept=%s dropped_no_abstract=%s",
+            "pubmed live query_mode=%s esearch_count=%s kept=%s dropped_no_abstract=%s",
             kind,
             chosen.count,
             len(kept),
@@ -372,6 +408,7 @@ class LivePubMedRetriever:
             articles=tuple(kept),
             query=chosen.term,
             query_kind=kind,
+            query_mode=kind,
             fallback_query=fallback_query,
             esearch_count=chosen.count,
             dropped_no_abstract=dropped,

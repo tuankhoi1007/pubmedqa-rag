@@ -66,6 +66,7 @@ def _print_result(question: str, device: str, result: dict, warmup_seconds: floa
     rerank = result.get("rerank") if isinstance(result.get("rerank"), dict) else {}
     print(f"question: {question}")
     print(f"device: {device}")
+    print(f"query_mode: {retrieval.get('query_mode', '')}")
     print(f"query_kind: {retrieval.get('query_kind', '')}")
     print(f"query: {retrieval.get('query', '')}")
     print(f"fallback_query: {retrieval.get('fallback_query', '')}")
